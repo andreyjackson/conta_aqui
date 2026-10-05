@@ -1,0 +1,3978 @@
+# Conta Aqui: Plano de Implementação
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+
+**Objetivo:** Construir o app local que organiza os documentos da família, calcula o IRPF nos modelos completo e simplificado, aponta riscos de malha fina e gera o roteiro de preenchimento do programa da Receita.
+
+**Arquitetura:** Um projeto Nuxt 4 que roda no computador e grava num arquivo SQLite. O cálculo vive num motor fiscal em TypeScript puro, na pasta `shared/fiscal`, sem dependência de Nuxt nem de banco, com as regras de cada ano em arquivos de dados. O servidor do Nuxt expõe uma API fina sobre repositórios testáveis, e as telas Vue consomem essa API.
+
+**Stack:** Nuxt 4.5, Vue 3.5, SQLite com better-sqlite3 13, Drizzle ORM 0.45 e drizzle-kit 0.31, Zod 4, Vitest 5, Playwright 1.63, TypeScript 5.9, Node.js 26.
+
+**Design de origem:** `docs/plans/2026-10-05-conta-aqui-design.md`
+
+---
+
+## Antes de começar
+
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 59 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+
+**Convenções do projeto:**
+
+- **Dinheiro é sempre inteiro em centavos.** Nunca use número decimal para valores. `reais(1234.56)` vira `123456`.
+- **Código e textos em português.** Nomes de funções, variáveis, mensagens e testes.
+- **O motor fiscal não importa nada do Nuxt.** Ele usa imports relativos e roda direto no Vitest.
+- **Erros de negócio usam `ErroNegocio`.** As rotas transformam esse erro na resposta HTTP certa.
+- **Um commit por tarefa.**
+
+**Skills relacionados:** @test-driven-development para o ciclo de cada tarefa, @requesting-code-review ao fim de cada fase e @finishing-a-development-branch no final.
+
+**Desvios em relação ao design:**
+
+- **Sem tabela de fontes pagadoras.** A fonte pagadora fica dentro de cada lançamento. O reaproveitamento entre anos ficou para depois, porque não é necessário para a primeira versão.
+- **Tributação mínima de altas rendas não é calculada.** O app só avisa quando a renda passa do limite. Esse caso exige um contador.
+- **Parcela isenta de aposentadoria e moléstia grave não são calculadas.** Os valores vêm prontos no informe do INSS ou da fonte pagadora e entram como rendimento isento.
+
+**Estrutura final:**
+
+```
+conta aqui/
+├── app/                      telas (Nuxt)
+│   ├── app.vue
+│   ├── assets/css/main.css
+│   ├── components/FormularioLancamento.vue
+│   ├── pages/index.vue
+│   ├── pages/declaracoes/[id]/index.vue
+│   ├── pages/declaracoes/[id]/resultado.vue
+│   └── utils/{api,erros}.ts
+├── server/
+│   ├── api/...               rotas finas
+│   ├── db/{schema,cliente}.ts e migracoes/
+│   ├── repositorio/          regras de persistência, testáveis
+│   └── utils/{banco,rota}.ts
+├── shared/fiscal/            motor fiscal em TypeScript puro
+│   └── regras/               um arquivo por ano-calendário
+└── tests/{fiscal,server,e2e}/
+```
+
+---
+
+## Fase 0: Projeto
+
+### Tarefa 1: Repositório próprio e esqueleto do Nuxt
+
+Hoje a pasta do projeto está dentro do repositório Git da pasta pessoal. O plano usa worktrees e branches, então o projeto ganha um repositório só dele.
+
+**Arquivos:**
+- Criar: `package.json`, `nuxt.config.ts`, `tsconfig.json`, `vitest.config.ts`, `.gitignore`
+
+**Passo 1: Criar o repositório**
+
+```bash
+cd "/Users/andreyjacksonaciolialencar/programing/conta aqui"
+git init -b main
+```
+
+Esperado: `Initialized empty Git repository`.
+
+**Passo 2: Criar os arquivos de configuração**
+
+`package.json`:
+
+```json
+{
+  "name": "conta-aqui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "nuxt build",
+    "dev": "nuxt dev --host 127.0.0.1",
+    "preview": "nuxt preview",
+    "postinstall": "nuxt prepare",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "db:generate": "drizzle-kit generate"
+  }
+}
+```
+
+`nuxt.config.ts`:
+
+```ts
+export default defineNuxtConfig({
+  compatibilityDate: '2026-10-01',
+  devtools: { enabled: false },
+  css: ['~/assets/css/main.css'],
+  app: {
+    head: {
+      title: 'Conta Aqui',
+      htmlAttrs: { lang: 'pt-BR' },
+    },
+  },
+})
+```
+
+`tsconfig.json`:
+
+```json
+{
+  "files": [],
+  "references": [
+    { "path": "./.nuxt/tsconfig.app.json" },
+    { "path": "./.nuxt/tsconfig.server.json" },
+    { "path": "./.nuxt/tsconfig.shared.json" },
+    { "path": "./.nuxt/tsconfig.node.json" }
+  ]
+}
+```
+
+`vitest.config.ts`:
+
+```ts
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  test: {
+    include: ['tests/**/*.test.ts'],
+    environment: 'node',
+  },
+})
+```
+
+`.gitignore`:
+
+```
+node_modules
+.nuxt
+.output
+.data
+data/
+test-results/
+playwright-report/
+.DS_Store
+```
+
+**Passo 3: Instalar as dependências**
+
+```bash
+npm install nuxt@^4.5.2 vue vue-router zod@^4 drizzle-orm@^0.45 better-sqlite3@^13
+npm install -D vitest@^5 drizzle-kit@^0.31 @types/better-sqlite3 typescript@^5 vue-tsc @playwright/test
+```
+
+Use TypeScript 5. A versão 7 quebra o `vue-tsc`, que faz a checagem de tipos do Nuxt. O `postinstall` roda `nuxt prepare` e cria a pasta `.nuxt` com as configurações de tipos que o Vitest precisa.
+
+Esperado: instalação sem erro e a mensagem `Types generated in .nuxt`.
+
+**Passo 4: Conferir que o Vitest roda**
+
+```bash
+npx vitest run
+```
+
+Esperado: `No test files found`. Ainda não há testes.
+
+**Passo 5: Commit**
+
+```bash
+git add package.json package-lock.json nuxt.config.ts tsconfig.json vitest.config.ts .gitignore docs
+git commit -m "chore: cria projeto Nuxt do Conta Aqui"
+```
+
+---
+
+## Fase 1: Motor fiscal
+
+Tudo nesta fase fica em `shared/fiscal` e `tests/fiscal`. Nenhum arquivo importa Nuxt.
+
+### Tarefa 2: Dinheiro em centavos
+
+**Arquivos:**
+- Criar: `shared/fiscal/dinheiro.ts`
+- Teste: `tests/fiscal/dinheiro.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { formatarReais, percentual, reais, somar } from '../../shared/fiscal/dinheiro'
+
+describe('dinheiro', () => {
+  it('converte reais para centavos sem erro de ponto flutuante', () => {
+    expect(reais(0.1 + 0.2)).toBe(30)
+    expect(reais(1234.56)).toBe(123456)
+  })
+
+  it('aplica percentual arredondando para o centavo', () => {
+    expect(percentual(reais(100), 0.2)).toBe(2000)
+    expect(percentual(5, 0.5)).toBe(3)
+  })
+
+  it('soma listas, inclusive vazias', () => {
+    expect(somar([])).toBe(0)
+    expect(somar([1, 2, 3])).toBe(6)
+  })
+
+  it('formata em reais no padrão brasileiro', () => {
+    expect(formatarReais(123456)).toBe('R$ 1.234,56')
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/dinheiro.test.ts`
+Esperado: FAIL, porque o arquivo `shared/fiscal/dinheiro.ts` não existe.
+
+**Passo 3: Implementar**
+
+```ts
+/** Todo valor monetário do app é um inteiro em centavos. Nunca use float para dinheiro. */
+export type Centavos = number
+
+/** Converte reais (ex.: 1234.56) para centavos (123456). Use só em testes e na borda da UI. */
+export function reais(valor: number): Centavos {
+  return Math.round(valor * 100)
+}
+
+/** Aplica um percentual (ex.: 0.2) arredondando para o centavo mais próximo. */
+export function percentual(valor: Centavos, taxa: number): Centavos {
+  return Math.round(valor * taxa)
+}
+
+export function somar(valores: Centavos[]): Centavos {
+  return valores.reduce((total, v) => total + v, 0)
+}
+
+const formatador = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
+
+/** 123456 -> "R$ 1.234,56" (o espaço é não separável, U+00A0). */
+export function formatarReais(valor: Centavos): string {
+  return formatador.format(valor / 100)
+}
+```
+
+**Passo 4: Rodar e ver passar**
+
+Rode: `npx vitest run tests/fiscal/dinheiro.test.ts`
+Esperado: PASS, 4 testes.
+
+**Passo 5: Commit**
+
+```bash
+git add shared/fiscal/dinheiro.ts tests/fiscal/dinheiro.test.ts
+git commit -m "feat(fiscal): valores monetários em centavos"
+```
+
+### Tarefa 3: Validação de CPF e CNPJ e dados de teste
+
+Os dados de teste ficam num arquivo compartilhado por todos os testes. Os CPFs são fictícios, mas têm dígitos verificadores válidos. O arquivo já declara tipos das tarefas 6 e seguintes com `import type`. O Vitest ignora esses imports, então os testes rodam antes de esses arquivos existirem.
+
+**Arquivos:**
+- Criar: `shared/fiscal/documentos.ts`
+- Criar: `tests/fiscal/fixtures.ts`
+- Teste: `tests/fiscal/documentos.test.ts`
+
+**Passo 1: Criar os dados de teste**
+
+`tests/fiscal/fixtures.ts`:
+
+```ts
+import { reais } from '../../shared/fiscal/dinheiro'
+import type { DeclaracaoEntrada } from '../../shared/fiscal/entrada'
+import type { LancamentoDo } from '../../shared/fiscal/lancamentos'
+
+// CPFs e CNPJ fictícios, mas com dígitos verificadores válidos.
+export const CPF_TITULAR = '52998224725'
+export const CPF_FILHA = '11144477735'
+export const CPF_FILHO = '12345678909'
+export const CNPJ_EMPRESA = '11222333000181'
+
+export function entradaBase(sobrescrever: Partial<DeclaracaoEntrada> = {}): DeclaracaoEntrada {
+  return {
+    anoCalendario: 2025,
+    titular: { cpf: CPF_TITULAR, nome: 'Ana Teste', dataNascimento: '1985-03-10' },
+    dependentes: [],
+    lancamentos: [],
+    bens: [],
+    ...sobrescrever,
+  }
+}
+
+export function salario(rendimentos: number, extras: Partial<LancamentoDo<'rendimento_pj'>> = {}): LancamentoDo<'rendimento_pj'> {
+  return {
+    tipo: 'rendimento_pj',
+    beneficiarioCpf: CPF_TITULAR,
+    fonte: { documento: CNPJ_EMPRESA, nome: 'Empresa Exemplo Ltda' },
+    rendimentos: reais(rendimentos),
+    previdenciaOficial: 0,
+    impostoRetido: 0,
+    decimoTerceiro: 0,
+    impostoRetido13: 0,
+    ...extras,
+  }
+}
+
+export function pagamento(
+  natureza: LancamentoDo<'pagamento'>['natureza'],
+  valor: number,
+  extras: Partial<LancamentoDo<'pagamento'>> = {},
+): LancamentoDo<'pagamento'> {
+  return {
+    tipo: 'pagamento',
+    natureza,
+    beneficiarioCpf: CPF_TITULAR,
+    prestador: { documento: CNPJ_EMPRESA, nome: 'Prestador Exemplo' },
+    valor: reais(valor),
+    reembolso: 0,
+    ...extras,
+  }
+}
+```
+
+**Passo 2: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { cnpjValido, cpfValido, documentoValido, formatarDocumento } from '../../shared/fiscal/documentos'
+import { CNPJ_EMPRESA, CPF_TITULAR } from './fixtures'
+
+describe('documentos', () => {
+  it('aceita CPF válido, com ou sem máscara', () => {
+    expect(cpfValido(CPF_TITULAR)).toBe(true)
+    expect(cpfValido('529.982.247-25')).toBe(true)
+  })
+
+  it('recusa CPF com dígito errado, tamanho errado ou repetido', () => {
+    expect(cpfValido('52998224724')).toBe(false)
+    expect(cpfValido('5299822472')).toBe(false)
+    expect(cpfValido('11111111111')).toBe(false)
+  })
+
+  it('valida CNPJ', () => {
+    expect(cnpjValido(CNPJ_EMPRESA)).toBe(true)
+    expect(cnpjValido('11222333000180')).toBe(false)
+  })
+
+  it('escolhe a validação pelo tamanho', () => {
+    expect(documentoValido(CPF_TITULAR)).toBe(true)
+    expect(documentoValido(CNPJ_EMPRESA)).toBe(true)
+  })
+
+  it('formata CPF e CNPJ', () => {
+    expect(formatarDocumento(CPF_TITULAR)).toBe('529.982.247-25')
+    expect(formatarDocumento(CNPJ_EMPRESA)).toBe('11.222.333/0001-81')
+  })
+})
+```
+
+**Passo 3: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/documentos.test.ts`
+Esperado: FAIL, porque `shared/fiscal/documentos.ts` não existe.
+
+**Passo 4: Implementar**
+
+```ts
+function somenteDigitos(valor: string): string {
+  return valor.replace(/\D/g, '')
+}
+
+function digitoVerificador(base: string, pesos: number[]): number {
+  const soma = base.split('').reduce((total, d, i) => total + Number(d) * pesos[i]!, 0)
+  const resto = soma % 11
+  return resto < 2 ? 0 : 11 - resto
+}
+
+export function cpfValido(valor: string): boolean {
+  const cpf = somenteDigitos(valor)
+  if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false
+  const d1 = digitoVerificador(cpf.slice(0, 9), [10, 9, 8, 7, 6, 5, 4, 3, 2])
+  const d2 = digitoVerificador(cpf.slice(0, 10), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2])
+  return cpf.endsWith(`${d1}${d2}`)
+}
+
+export function cnpjValido(valor: string): boolean {
+  const cnpj = somenteDigitos(valor)
+  if (cnpj.length !== 14 || /^(\d)\1{13}$/.test(cnpj)) return false
+  const d1 = digitoVerificador(cnpj.slice(0, 12), [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2])
+  const d2 = digitoVerificador(cnpj.slice(0, 13), [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2])
+  return cnpj.endsWith(`${d1}${d2}`)
+}
+
+export function documentoValido(valor: string): boolean {
+  const digitos = somenteDigitos(valor)
+  return digitos.length === 11 ? cpfValido(digitos) : cnpjValido(digitos)
+}
+
+/** "12345678909" -> "123.456.789-09"; "11222333000181" -> "11.222.333/0001-81" */
+export function formatarDocumento(valor: string): string {
+  const d = somenteDigitos(valor)
+  if (d.length === 11) return d.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4')
+  if (d.length === 14) return d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5')
+  return valor
+}
+```
+
+**Passo 5: Rodar e ver passar**
+
+Rode: `npx vitest run tests/fiscal/documentos.test.ts`
+Esperado: PASS, 5 testes.
+
+**Passo 6: Commit**
+
+```bash
+git add shared/fiscal/documentos.ts tests/fiscal/fixtures.ts tests/fiscal/documentos.test.ts
+git commit -m "feat(fiscal): validação e formatação de CPF e CNPJ"
+```
+
+### Tarefa 4: Regras por ano-calendário
+
+Cada ano tem um arquivo de dados. O teste de continuidade confere se a parcela a deduzir de cada faixa bate com a faixa anterior. Ele pega erro de digitação nas tabelas.
+
+Os valores de 2025 vêm da tabela anual da declaração entregue em 2026. A faixa isenta soma 4 meses da tabela antiga com 8 meses da tabela de maio de 2025. Os valores de 2026 aplicam a tabela mensal vigente vezes 12, mais a redução da Lei 15.270/2025. Os dois arquivos começam com `pendenteVerificacao: true`. A Tarefa 11 trata da conferência.
+
+**Arquivos:**
+- Criar: `shared/fiscal/regras/tipos.ts`, `shared/fiscal/regras/2025.ts`, `shared/fiscal/regras/2026.ts`, `shared/fiscal/regras/index.ts`
+- Teste: `tests/fiscal/regras.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { anosSuportados, obterRegras } from '../../shared/fiscal/regras'
+
+describe('regras por ano', () => {
+  it('devolve as regras de um ano suportado', () => {
+    expect(obterRegras(2025).anoCalendario).toBe(2025)
+  })
+
+  it('falha com mensagem clara para ano sem regras', () => {
+    expect(() => obterRegras(2019)).toThrow('Sem regras para o ano-calendário 2019')
+  })
+
+  // Pega erro de digitação: a parcela a deduzir de cada faixa tem que deixar a tabela contínua.
+  it.each(anosSuportados)('tabela de %i é contínua e termina sem limite', (ano) => {
+    const tabela = obterRegras(ano).tabelaAnual
+    expect(tabela.at(-1)!.ate).toBeNull()
+    for (let i = 1; i < tabela.length; i++) {
+      const anterior = tabela[i - 1]!
+      const atual = tabela[i]!
+      const esperada = anterior.deducao + (atual.aliquota - anterior.aliquota) * anterior.ate!
+      expect(Math.abs(atual.deducao - esperada)).toBeLessThanOrEqual(100)
+    }
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/regras.test.ts`
+Esperado: FAIL, porque `shared/fiscal/regras` não existe.
+
+**Passo 3: Implementar os tipos**
+
+`shared/fiscal/regras/tipos.ts`:
+
+```ts
+import type { Centavos } from '../dinheiro'
+
+export interface FaixaIR {
+  /** Limite superior da faixa, em centavos. null = sem limite (última faixa). */
+  ate: Centavos | null
+  aliquota: number
+  /** Parcela a deduzir da faixa, em centavos. */
+  deducao: Centavos
+}
+
+/**
+ * Redução do imposto anual criada pela Lei 15.270/2025 (vale a partir do ano-calendário 2026).
+ * Rendimentos tributáveis até `zeraAte`: o imposto é zerado.
+ * Entre `zeraAte` e `ate`: redução = constante - fator x rendimentos tributáveis.
+ */
+export interface ReducaoAnual {
+  zeraAte: Centavos
+  ate: Centavos
+  constante: Centavos
+  fator: number
+}
+
+export interface RegrasAno {
+  anoCalendario: number
+  /** true enquanto alguém não conferir TODOS os valores com as fontes oficiais. */
+  pendenteVerificacao: boolean
+  tabelaAnual: FaixaIR[]
+  descontoSimplificado: { percentual: number; limite: Centavos }
+  deducaoPorDependente: Centavos
+  limiteEducacaoPorPessoa: Centavos
+  /** Limite de dedução do PGBL sobre os rendimentos tributáveis (0.12 = 12%). */
+  percentualPgbl: number
+  reducao: ReducaoAnual | null
+  /** Renda total anual a partir da qual existe a tributação mínima de altas rendas. null = não existe no ano. */
+  limiteAltasRendas: Centavos | null
+  fontes: string[]
+}
+```
+
+**Passo 4: Criar as regras de 2025 e 2026**
+
+`shared/fiscal/regras/2025.ts`:
+
+```ts
+import type { RegrasAno } from './tipos'
+
+/**
+ * Ano-calendário 2025, declaração entregue em 2026.
+ * A tabela mensal mudou em maio de 2025, por isso a faixa isenta anual é
+ * 4 meses x R$ 2.259,20 + 8 meses x R$ 2.428,80 = R$ 28.467,20.
+ */
+export const regras2025: RegrasAno = {
+  anoCalendario: 2025,
+  pendenteVerificacao: true,
+  tabelaAnual: [
+    { ate: 2846720, aliquota: 0, deducao: 0 },
+    { ate: 3391980, aliquota: 0.075, deducao: 213504 },
+    { ate: 4501260, aliquota: 0.15, deducao: 467903 },
+    { ate: 5597616, aliquota: 0.225, deducao: 805497 },
+    { ate: null, aliquota: 0.275, deducao: 1085378 },
+  ],
+  descontoSimplificado: { percentual: 0.2, limite: 1675434 },
+  deducaoPorDependente: 227508,
+  limiteEducacaoPorPessoa: 356150,
+  percentualPgbl: 0.12,
+  reducao: null,
+  limiteAltasRendas: null,
+  fontes: [
+    'Instrução normativa e perguntas e respostas do IRPF 2026 (gov.br/receitafederal)',
+    'Lei 15.191/2025 (tabela mensal a partir de maio de 2025)',
+  ],
+}
+```
+
+`shared/fiscal/regras/2026.ts`:
+
+```ts
+import type { RegrasAno } from './tipos'
+
+/**
+ * Ano-calendário 2026, declaração entregue em 2027.
+ * Primeiro ano da reforma da Lei 15.270/2025: redução que zera o imposto
+ * até R$ 60 mil anuais e tributação mínima de altas rendas.
+ * TODOS os valores abaixo precisam ser conferidos quando a Receita publicar
+ * as regras do IRPF 2027. Só então mude pendenteVerificacao para false.
+ */
+export const regras2026: RegrasAno = {
+  anoCalendario: 2026,
+  pendenteVerificacao: true,
+  tabelaAnual: [
+    { ate: 2914560, aliquota: 0, deducao: 0 },
+    { ate: 3391980, aliquota: 0.075, deducao: 218592 },
+    { ate: 4501260, aliquota: 0.15, deducao: 472992 },
+    { ate: 5597616, aliquota: 0.225, deducao: 810588 },
+    { ate: null, aliquota: 0.275, deducao: 1090476 },
+  ],
+  descontoSimplificado: { percentual: 0.2, limite: 1675434 },
+  deducaoPorDependente: 227508,
+  limiteEducacaoPorPessoa: 356150,
+  percentualPgbl: 0.12,
+  reducao: { zeraAte: 6000000, ate: 8820000, constante: 842973, fator: 0.095575 },
+  limiteAltasRendas: 60000000,
+  fontes: ['Lei 15.270/2025', 'Regras do IRPF 2027 a publicar pela Receita Federal'],
+}
+```
+
+**Passo 5: Criar o índice**
+
+`shared/fiscal/regras/index.ts`:
+
+```ts
+import { regras2025 } from './2025'
+import { regras2026 } from './2026'
+import type { RegrasAno } from './tipos'
+
+export type { RegrasAno, FaixaIR, ReducaoAnual } from './tipos'
+
+const porAno: Record<number, RegrasAno> = {
+  2025: regras2025,
+  2026: regras2026,
+}
+
+export const anosSuportados = Object.keys(porAno).map(Number).sort()
+
+export function obterRegras(anoCalendario: number): RegrasAno {
+  const regras = porAno[anoCalendario]
+  if (!regras) {
+    throw new Error(`Sem regras para o ano-calendário ${anoCalendario}. Anos suportados: ${anosSuportados.join(', ')}`)
+  }
+  return regras
+}
+```
+
+**Passo 6: Rodar e ver passar**
+
+Rode: `npx vitest run tests/fiscal/regras.test.ts`
+Esperado: PASS, 4 testes.
+
+**Passo 7: Commit**
+
+```bash
+git add shared/fiscal/regras tests/fiscal/regras.test.ts
+git commit -m "feat(fiscal): regras dos anos-calendário 2025 e 2026"
+```
+
+### Tarefa 5: Tabela progressiva
+
+**Arquivos:**
+- Criar: `shared/fiscal/tabela.ts`
+- Teste: `tests/fiscal/tabela.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { reais } from '../../shared/fiscal/dinheiro'
+import { obterRegras } from '../../shared/fiscal/regras'
+import { impostoPelaTabela } from '../../shared/fiscal/tabela'
+
+const tabela2025 = obterRegras(2025).tabelaAnual
+
+describe('impostoPelaTabela', () => {
+  it('não cobra imposto até o limite da faixa isenta', () => {
+    expect(impostoPelaTabela(reais(28467.2), tabela2025)).toBe(0)
+    expect(impostoPelaTabela(0, tabela2025)).toBe(0)
+    expect(impostoPelaTabela(-500, tabela2025)).toBe(0)
+  })
+
+  it('aplica alíquota e parcela a deduzir da faixa', () => {
+    // 30.000 x 7,5% - 2.135,04
+    expect(impostoPelaTabela(reais(30000), tabela2025)).toBe(reais(114.96))
+    // 60.000 x 27,5% - 10.853,78
+    expect(impostoPelaTabela(reais(60000), tabela2025)).toBe(reais(5646.22))
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/tabela.test.ts`
+Esperado: FAIL, porque `shared/fiscal/tabela.ts` não existe.
+
+**Passo 3: Implementar**
+
+```ts
+import type { Centavos } from './dinheiro'
+import type { FaixaIR } from './regras/tipos'
+
+/** Imposto pela tabela progressiva: base x alíquota - parcela a deduzir. */
+export function impostoPelaTabela(base: Centavos, tabela: FaixaIR[]): Centavos {
+  if (base <= 0) return 0
+  const faixa = tabela.find((f) => f.ate === null || base <= f.ate)
+  if (!faixa) throw new Error('Tabela progressiva sem faixa final (ate: null)')
+  return Math.max(0, Math.round(base * faixa.aliquota) - faixa.deducao)
+}
+```
+
+**Passo 4: Rodar e ver passar**
+
+Rode: `npx vitest run tests/fiscal/tabela.test.ts`
+Esperado: PASS, 2 testes.
+
+**Passo 5: Commit**
+
+```bash
+git add shared/fiscal/tabela.ts tests/fiscal/tabela.test.ts
+git commit -m "feat(fiscal): imposto pela tabela progressiva"
+```
+
+### Tarefa 6: Esquemas de lançamento e entrada do motor
+
+Cada informe ou recibo vira um lançamento. O tipo do lançamento define os campos, e o Zod valida tudo. A entrada do motor junta titular, dependentes, lançamentos e bens.
+
+**Arquivos:**
+- Criar: `shared/fiscal/lancamentos.ts`, `shared/fiscal/entrada.ts`
+- Teste: `tests/fiscal/lancamentos.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { doTipo, lancamento } from '../../shared/fiscal/lancamentos'
+import { pagamento, salario } from './fixtures'
+
+describe('esquemas de lançamento', () => {
+  it('aceita um informe de rendimentos completo', () => {
+    expect(lancamento.safeParse(salario(50000)).success).toBe(true)
+  })
+
+  it('recusa CPF inválido, valor negativo e centavos quebrados', () => {
+    expect(lancamento.safeParse(salario(50000, { beneficiarioCpf: '11111111111' })).success).toBe(false)
+    expect(lancamento.safeParse(salario(50000, { impostoRetido: -1 })).success).toBe(false)
+    expect(lancamento.safeParse(salario(50000, { impostoRetido: 10.5 })).success).toBe(false)
+  })
+
+  it('recusa tipo desconhecido', () => {
+    expect(lancamento.safeParse({ tipo: 'outra_coisa' }).success).toBe(false)
+  })
+
+  it('filtra lançamentos por tipo', () => {
+    const lista = [salario(1000), pagamento('medico', 100), salario(2000)]
+    expect(doTipo(lista, 'rendimento_pj')).toHaveLength(2)
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/lancamentos.test.ts`
+Esperado: FAIL, porque `shared/fiscal/lancamentos.ts` não existe.
+
+**Passo 3: Implementar os esquemas**
+
+`shared/fiscal/lancamentos.ts`:
+
+```ts
+import { z } from 'zod'
+import { cpfValido, documentoValido } from './documentos'
+
+const centavos = z.number().int('Use centavos inteiros').nonnegative('O valor não pode ser negativo')
+export const esquemaCpf = z.string().regex(/^\d{11}$/, 'CPF com 11 dígitos, só números').refine(cpfValido, 'CPF inválido')
+const documento = z
+  .string()
+  .regex(/^(\d{11}|\d{14})$/, 'CPF (11 dígitos) ou CNPJ (14 dígitos), só números')
+  .refine(documentoValido, 'CPF ou CNPJ inválido')
+const parte = z.object({ documento, nome: z.string().trim().min(1, 'Informe o nome') })
+
+export const rendimentoPJ = z.object({
+  tipo: z.literal('rendimento_pj'),
+  beneficiarioCpf: esquemaCpf,
+  fonte: parte,
+  rendimentos: centavos,
+  previdenciaOficial: centavos,
+  impostoRetido: centavos,
+  decimoTerceiro: centavos,
+  impostoRetido13: centavos,
+})
+
+export const rendimentoPF = z.object({
+  tipo: z.literal('rendimento_pf'),
+  natureza: z.enum(['trabalho', 'aluguel', 'outros']),
+  beneficiarioCpf: esquemaCpf,
+  pagador: parte,
+  valor: centavos,
+  /** IPTU, condomínio e taxa de administração pagos pelo locador. Só para aluguel. */
+  despesasAluguel: centavos,
+  previdenciaOficial: centavos,
+  carneLeaoPago: centavos,
+})
+
+export const rendimentoIsento = z.object({
+  tipo: z.literal('rendimento_isento'),
+  natureza: z.enum(['lucros_dividendos', 'poupanca_lci_lca', 'aposentadoria_65', 'doenca_grave', 'indenizacoes_fgts', 'outros']),
+  beneficiarioCpf: esquemaCpf,
+  fonte: parte,
+  valor: centavos,
+})
+
+export const rendimentoExclusivo = z.object({
+  tipo: z.literal('rendimento_exclusivo'),
+  natureza: z.enum(['aplicacoes_financeiras', 'plr', 'jcp', 'outros']),
+  beneficiarioCpf: esquemaCpf,
+  fonte: parte,
+  valor: centavos,
+  impostoRetido: centavos,
+})
+
+export const naturezasSaude = [
+  'medico',
+  'dentista',
+  'psicologo',
+  'fisioterapeuta',
+  'hospital_clinica_laboratorio',
+  'plano_saude',
+  'outros_saude',
+] as const
+
+export const pagamento = z.object({
+  tipo: z.literal('pagamento'),
+  natureza: z.enum([...naturezasSaude, 'instrucao', 'previdencia_privada_pgbl', 'pensao_alimenticia']),
+  beneficiarioCpf: esquemaCpf,
+  prestador: parte,
+  valor: centavos,
+  reembolso: centavos,
+})
+
+export const rendaVariavel = z.object({
+  tipo: z.literal('renda_variavel'),
+  mes: z.number().int().min(1).max(12),
+  mercado: z.enum(['comum', 'day_trade', 'fii']),
+  /** Lucro (positivo) ou prejuízo (negativo) do mês, do relatório da corretora. */
+  resultado: z.number().int(),
+  impostoPago: centavos,
+})
+
+export const ganhoCapital = z.object({
+  tipo: z.literal('ganho_capital'),
+  descricao: z.string().trim().min(1),
+  dataAlienacao: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  valorAlienacao: centavos,
+  custoAquisicao: centavos,
+  impostoPago: centavos,
+})
+
+export const lancamento = z.discriminatedUnion('tipo', [
+  rendimentoPJ,
+  rendimentoPF,
+  rendimentoIsento,
+  rendimentoExclusivo,
+  pagamento,
+  rendaVariavel,
+  ganhoCapital,
+])
+
+export type Lancamento = z.infer<typeof lancamento>
+export type TipoLancamento = Lancamento['tipo']
+export type LancamentoDo<T extends TipoLancamento> = Extract<Lancamento, { tipo: T }>
+
+export function doTipo<T extends TipoLancamento>(lancamentos: Lancamento[], tipo: T): LancamentoDo<T>[] {
+  return lancamentos.filter((l): l is LancamentoDo<T> => l.tipo === tipo)
+}
+```
+
+**Passo 4: Implementar a entrada do motor**
+
+`shared/fiscal/entrada.ts`:
+
+```ts
+import type { Centavos } from './dinheiro'
+import type { Lancamento } from './lancamentos'
+
+export type Parentesco =
+  | 'conjuge'
+  | 'filho_ate_21'
+  | 'filho_universitario_ate_24'
+  | 'filho_incapaz'
+  | 'pais_avos'
+  | 'outro'
+
+export interface PessoaEntrada {
+  cpf: string
+  nome: string
+  /** AAAA-MM-DD */
+  dataNascimento: string
+}
+
+export interface DependenteEntrada extends PessoaEntrada {
+  parentesco: Parentesco
+}
+
+export interface BemEntrada {
+  grupo: string
+  codigo: string
+  descricao: string
+  saldoAnterior: Centavos
+  saldoAtual: Centavos
+}
+
+/** Tudo o que o motor precisa para analisar uma declaração. Não depende de banco nem de Nuxt. */
+export interface DeclaracaoEntrada {
+  anoCalendario: number
+  titular: PessoaEntrada
+  dependentes: DependenteEntrada[]
+  lancamentos: Lancamento[]
+  bens: BemEntrada[]
+}
+```
+
+**Passo 5: Rodar e ver passar**
+
+Rode: `npx vitest run tests/fiscal/lancamentos.test.ts`
+Esperado: PASS, 4 testes.
+
+**Passo 6: Commit**
+
+```bash
+git add shared/fiscal/lancamentos.ts shared/fiscal/entrada.ts tests/fiscal/lancamentos.test.ts
+git commit -m "feat(fiscal): esquemas de lançamento e entrada do motor"
+```
+
+### Tarefa 7: Cálculo dos modelos completo e simplificado
+
+Esta é a peça central. Os testes têm valores conferidos à mão, com a conta escrita nos comentários.
+
+**Arquivos:**
+- Criar: `shared/fiscal/calculo.ts`
+- Teste: `tests/fiscal/calculo.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { calcularDeclaracao, calcularReducao } from '../../shared/fiscal/calculo'
+import { reais } from '../../shared/fiscal/dinheiro'
+import { obterRegras } from '../../shared/fiscal/regras'
+import { CPF_FILHA, CPF_FILHO, CPF_TITULAR, entradaBase, pagamento, salario } from './fixtures'
+
+const regras2025 = obterRegras(2025)
+const regras2026 = obterRegras(2026)
+
+describe('calcularDeclaracao', () => {
+  it('família com dois filhos: completo vence o simplificado', () => {
+    const entrada = entradaBase({
+      dependentes: [
+        { cpf: CPF_FILHA, nome: 'Bia', dataNascimento: '2012-01-01', parentesco: 'filho_ate_21' },
+        { cpf: CPF_FILHO, nome: 'Caio', dataNascimento: '2015-01-01', parentesco: 'filho_ate_21' },
+      ],
+      lancamentos: [
+        salario(100000, { previdenciaOficial: reais(9000), impostoRetido: reais(12000) }),
+        pagamento('medico', 5000),
+        pagamento('instrucao', 5000, { beneficiarioCpf: CPF_FILHA }),
+        pagamento('instrucao', 5000, { beneficiarioCpf: CPF_FILHO }),
+      ],
+    })
+
+    const r = calcularDeclaracao(entrada, regras2025)
+
+    expect(r.totais.tributaveis).toBe(reais(100000))
+    expect(r.deducoes).toEqual({
+      previdenciaOficial: reais(9000),
+      previdenciaPrivada: 0,
+      dependentes: reais(4550.16),
+      educacao: reais(7123),
+      saude: reais(5000),
+      pensaoAlimenticia: 0,
+      total: reais(25673.16),
+    })
+    expect(r.completo.impostoDevido).toBe(reais(9586.1))
+    expect(r.simplificado.desconto).toBe(reais(16754.34))
+    expect(r.simplificado.impostoDevido).toBe(reais(12038.78))
+    expect(r.recomendado).toBe('completo')
+    expect(r.economia).toBe(reais(2452.68))
+    expect(r.completo.saldo).toBe(reais(-2413.9))
+  })
+
+  it('sem deduções, recomenda o simplificado', () => {
+    const r = calcularDeclaracao(entradaBase({ lancamentos: [salario(50000)] }), regras2025)
+    expect(r.recomendado).toBe('simplificado')
+  })
+
+  it('educação respeita o limite por pessoa', () => {
+    const entrada = entradaBase({ lancamentos: [salario(80000), pagamento('instrucao', 10000)] })
+    expect(calcularDeclaracao(entrada, regras2025).deducoes.educacao).toBe(reais(3561.5))
+  })
+
+  it('saúde desconta o reembolso', () => {
+    const entrada = entradaBase({ lancamentos: [salario(80000), pagamento('plano_saude', 6000, { reembolso: reais(1000) })] })
+    expect(calcularDeclaracao(entrada, regras2025).deducoes.saude).toBe(reais(5000))
+  })
+
+  it('PGBL limitado a 12% e só com previdência oficial', () => {
+    const comOficial = entradaBase({
+      lancamentos: [salario(100000, { previdenciaOficial: reais(9000) }), pagamento('previdencia_privada_pgbl', 20000)],
+    })
+    expect(calcularDeclaracao(comOficial, regras2025).deducoes.previdenciaPrivada).toBe(reais(12000))
+
+    const semOficial = entradaBase({ lancamentos: [salario(100000), pagamento('previdencia_privada_pgbl', 20000)] })
+    expect(calcularDeclaracao(semOficial, regras2025).deducoes.previdenciaPrivada).toBe(0)
+  })
+
+  it('aluguel de pessoa física entra líquido das despesas do locador e soma o carnê-leão pago', () => {
+    const entrada = entradaBase({
+      lancamentos: [{
+        tipo: 'rendimento_pf',
+        natureza: 'aluguel',
+        beneficiarioCpf: CPF_TITULAR,
+        pagador: { documento: CPF_FILHA, nome: 'Inquilina' },
+        valor: reais(24000),
+        despesasAluguel: reais(3000),
+        previdenciaOficial: 0,
+        carneLeaoPago: reais(500),
+      }],
+    })
+    const r = calcularDeclaracao(entrada, regras2025)
+    expect(r.totais.tributaveis).toBe(reais(21000))
+    expect(r.totais.impostoPago).toBe(reais(500))
+  })
+
+  it('13º e aplicações vão para exclusivos; isentos ficam fora da base', () => {
+    const entrada = entradaBase({
+      lancamentos: [
+        salario(60000, { decimoTerceiro: reais(5000) }),
+        {
+          tipo: 'rendimento_isento',
+          natureza: 'lucros_dividendos',
+          beneficiarioCpf: CPF_TITULAR,
+          fonte: { documento: '11222333000181', nome: 'Minha Empresa' },
+          valor: reais(40000),
+        },
+      ],
+    })
+    const r = calcularDeclaracao(entrada, regras2025)
+    expect(r.totais).toMatchObject({ tributaveis: reais(60000), isentos: reais(40000), exclusivos: reais(5000) })
+  })
+})
+
+describe('redução da Lei 15.270/2025 (2026)', () => {
+  it('não existe em 2025', () => {
+    expect(calcularReducao(reais(50000), reais(1000), regras2025)).toBe(0)
+  })
+
+  it('zera o imposto até R$ 60 mil de tributáveis', () => {
+    const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(60000)] }), regras2026)
+    expect(r.simplificado.impostoTabela).toBeGreaterThan(0)
+    expect(r.simplificado.impostoDevido).toBe(0)
+  })
+
+  it('reduz parcialmente entre R$ 60 mil e R$ 88,2 mil', () => {
+    const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(70000)] }), regras2026)
+    // base 56.000 x 27,5% - 10.904,76 = 4.495,24; redução 8.429,73 - 70.000 x 0,095575 = 1.739,48
+    expect(r.simplificado.impostoTabela).toBe(reais(4495.24))
+    expect(r.simplificado.reducao).toBe(reais(1739.48))
+    expect(r.simplificado.impostoDevido).toBe(reais(2755.76))
+  })
+
+  it('não reduz acima de R$ 88,2 mil', () => {
+    const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(100000)] }), regras2026)
+    expect(r.simplificado.reducao).toBe(0)
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/calculo.test.ts`
+Esperado: FAIL, porque `shared/fiscal/calculo.ts` não existe.
+
+**Passo 3: Implementar**
+
+```ts
+import { percentual, somar, type Centavos } from './dinheiro'
+import type { DeclaracaoEntrada } from './entrada'
+import { doTipo, naturezasSaude, type LancamentoDo } from './lancamentos'
+import type { RegrasAno } from './regras/tipos'
+import { impostoPelaTabela } from './tabela'
+
+export interface ResultadoModelo {
+  baseCalculo: Centavos
+  impostoTabela: Centavos
+  reducao: Centavos
+  impostoDevido: Centavos
+  /** impostoDevido - impostoPago. Positivo = a pagar. Negativo = a restituir. */
+  saldo: Centavos
+}
+
+export interface Deducoes {
+  previdenciaOficial: Centavos
+  previdenciaPrivada: Centavos
+  dependentes: Centavos
+  educacao: Centavos
+  saude: Centavos
+  pensaoAlimenticia: Centavos
+  total: Centavos
+}
+
+export interface ResultadoCalculo {
+  totais: {
+    tributaveis: Centavos
+    isentos: Centavos
+    exclusivos: Centavos
+    impostoPago: Centavos
+  }
+  deducoes: Deducoes
+  completo: ResultadoModelo
+  simplificado: ResultadoModelo & { desconto: Centavos }
+  recomendado: 'completo' | 'simplificado'
+  /** Quanto o modelo recomendado economiza em relação ao outro. */
+  economia: Centavos
+}
+
+function liquido(p: LancamentoDo<'pagamento'>): Centavos {
+  return Math.max(0, p.valor - p.reembolso)
+}
+
+export function calcularReducao(tributaveis: Centavos, imposto: Centavos, regras: RegrasAno): Centavos {
+  const r = regras.reducao
+  if (!r || imposto <= 0) return 0
+  if (tributaveis <= r.zeraAte) return imposto
+  if (tributaveis > r.ate) return 0
+  const reducao = r.constante - Math.round(tributaveis * r.fator)
+  return Math.min(imposto, Math.max(0, reducao))
+}
+
+function modelo(base: Centavos, tributaveis: Centavos, impostoPago: Centavos, regras: RegrasAno): ResultadoModelo {
+  const baseCalculo = Math.max(0, base)
+  const impostoTabela = impostoPelaTabela(baseCalculo, regras.tabelaAnual)
+  const reducao = calcularReducao(tributaveis, impostoTabela, regras)
+  const impostoDevido = impostoTabela - reducao
+  return { baseCalculo, impostoTabela, reducao, impostoDevido, saldo: impostoDevido - impostoPago }
+}
+
+export function calcularDeducoes(entrada: DeclaracaoEntrada, tributaveis: Centavos, regras: RegrasAno): Deducoes {
+  const { lancamentos } = entrada
+  const pj = doTipo(lancamentos, 'rendimento_pj')
+  const pf = doTipo(lancamentos, 'rendimento_pf')
+  const pagamentos = doTipo(lancamentos, 'pagamento')
+  const daNatureza = (...naturezas: string[]) => pagamentos.filter((p) => naturezas.includes(p.natureza))
+
+  const previdenciaOficial = somar([...pj.map((l) => l.previdenciaOficial), ...pf.map((l) => l.previdenciaOficial)])
+
+  // PGBL só é dedutível para quem contribui para a previdência oficial, até 12% dos tributáveis.
+  const pgbl = somar(daNatureza('previdencia_privada_pgbl').map(liquido))
+  const previdenciaPrivada = previdenciaOficial > 0 ? Math.min(pgbl, percentual(tributaveis, regras.percentualPgbl)) : 0
+
+  const dependentes = entrada.dependentes.length * regras.deducaoPorDependente
+
+  // Educação tem limite por pessoa (titular e cada dependente).
+  const educacaoPorPessoa = new Map<string, Centavos>()
+  for (const p of daNatureza('instrucao')) {
+    educacaoPorPessoa.set(p.beneficiarioCpf, (educacaoPorPessoa.get(p.beneficiarioCpf) ?? 0) + liquido(p))
+  }
+  const educacao = somar([...educacaoPorPessoa.values()].map((v) => Math.min(v, regras.limiteEducacaoPorPessoa)))
+
+  const saude = somar(daNatureza(...naturezasSaude).map(liquido))
+  const pensaoAlimenticia = somar(daNatureza('pensao_alimenticia').map(liquido))
+
+  const total = previdenciaOficial + previdenciaPrivada + dependentes + educacao + saude + pensaoAlimenticia
+  return { previdenciaOficial, previdenciaPrivada, dependentes, educacao, saude, pensaoAlimenticia, total }
+}
+
+export function calcularDeclaracao(entrada: DeclaracaoEntrada, regras: RegrasAno): ResultadoCalculo {
+  const { lancamentos } = entrada
+  const pj = doTipo(lancamentos, 'rendimento_pj')
+  const pf = doTipo(lancamentos, 'rendimento_pf')
+
+  const tributaveis = somar([
+    ...pj.map((l) => l.rendimentos),
+    ...pf.map((l) => Math.max(0, l.valor - (l.natureza === 'aluguel' ? l.despesasAluguel : 0))),
+  ])
+  const isentos = somar(doTipo(lancamentos, 'rendimento_isento').map((l) => l.valor))
+  const exclusivos = somar([
+    ...pj.map((l) => l.decimoTerceiro),
+    ...doTipo(lancamentos, 'rendimento_exclusivo').map((l) => l.valor),
+  ])
+  const impostoPago = somar([...pj.map((l) => l.impostoRetido), ...pf.map((l) => l.carneLeaoPago)])
+
+  const deducoes = calcularDeducoes(entrada, tributaveis, regras)
+  const completo = modelo(tributaveis - deducoes.total, tributaveis, impostoPago, regras)
+
+  const desconto = Math.min(
+    percentual(tributaveis, regras.descontoSimplificado.percentual),
+    regras.descontoSimplificado.limite,
+  )
+  const simplificado = { ...modelo(tributaveis - desconto, tributaveis, impostoPago, regras), desconto }
+
+  const recomendado = completo.impostoDevido < simplificado.impostoDevido ? 'completo' : 'simplificado'
+  const economia = Math.abs(completo.impostoDevido - simplificado.impostoDevido)
+
+  return {
+    totais: { tributaveis, isentos, exclusivos, impostoPago },
+    deducoes,
+    completo,
+    simplificado,
+    recomendado,
+    economia,
+  }
+}
+```
+
+**Passo 4: Rodar e ver passar**
+
+Rode: `npx vitest run tests/fiscal/calculo.test.ts`
+Esperado: PASS, 11 testes.
+
+**Passo 5: Commit**
+
+```bash
+git add shared/fiscal/calculo.ts tests/fiscal/calculo.test.ts
+git commit -m "feat(fiscal): cálculo dos modelos completo e simplificado"
+```
+
+### Tarefa 8: Alertas de malha fina
+
+Bloqueantes impedem a entrega. Avisos pedem conferência.
+
+**Arquivos:**
+- Criar: `shared/fiscal/alertas.ts`
+- Teste: `tests/fiscal/alertas.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { gerarAlertas, idadeEm31Dez } from '../../shared/fiscal/alertas'
+import { calcularDeclaracao } from '../../shared/fiscal/calculo'
+import { reais } from '../../shared/fiscal/dinheiro'
+import type { DeclaracaoEntrada } from '../../shared/fiscal/entrada'
+import { obterRegras } from '../../shared/fiscal/regras'
+import { CPF_FILHA, CPF_FILHO, entradaBase, pagamento, salario } from './fixtures'
+
+function codigos(entrada: DeclaracaoEntrada, cpfsEmOutrasDeclaracoes: string[] = []) {
+  const regras = { ...obterRegras(entrada.anoCalendario), pendenteVerificacao: false }
+  const calculo = calcularDeclaracao(entrada, regras)
+  return gerarAlertas(entrada, calculo, regras, { cpfsEmOutrasDeclaracoes }).map((a) => `${a.nivel}:${a.codigo}`)
+}
+
+describe('gerarAlertas', () => {
+  it('declaração simples e correta não gera alertas', () => {
+    expect(codigos(entradaBase({ lancamentos: [salario(60000)] }))).toEqual([])
+  })
+
+  it('avisa quando as regras do ano não foram conferidas', () => {
+    const entrada = entradaBase()
+    const regras = obterRegras(2025)
+    const alertas = gerarAlertas(entrada, calcularDeclaracao(entrada, regras), regras, { cpfsEmOutrasDeclaracoes: [] })
+    expect(alertas.map((a) => a.codigo)).toContain('regras-nao-conferidas')
+  })
+
+  it('bloqueia dependente que já está em outra declaração do ano', () => {
+    const entrada = entradaBase({
+      dependentes: [{ cpf: CPF_FILHA, nome: 'Bia', dataNascimento: '2012-01-01', parentesco: 'filho_ate_21' }],
+    })
+    expect(codigos(entrada, [CPF_FILHA])).toContain('bloqueante:cpf-duplicado')
+  })
+
+  it('bloqueia filho acima da idade limite', () => {
+    const entrada = entradaBase({
+      dependentes: [{ cpf: CPF_FILHO, nome: 'Caio', dataNascimento: '2000-06-01', parentesco: 'filho_ate_21' }],
+    })
+    expect(codigos(entrada)).toContain('bloqueante:idade-dependente')
+  })
+
+  it('bloqueia lançamento de quem não está na declaração', () => {
+    const entrada = entradaBase({ lancamentos: [pagamento('medico', 100, { beneficiarioCpf: CPF_FILHO })] })
+    expect(codigos(entrada)).toContain('bloqueante:beneficiario-fora')
+  })
+
+  it('avisa PGBL sem previdência oficial', () => {
+    const entrada = entradaBase({ lancamentos: [salario(100000), pagamento('previdencia_privada_pgbl', 1000)] })
+    expect(codigos(entrada)).toContain('aviso:pgbl-sem-oficial')
+  })
+
+  it('avisa variação patrimonial maior que a renda', () => {
+    const entrada = entradaBase({
+      lancamentos: [salario(50000)],
+      bens: [{ grupo: '01', codigo: '11', descricao: 'Apartamento', saldoAnterior: 0, saldoAtual: reais(300000) }],
+    })
+    expect(codigos(entrada)).toContain('aviso:variacao-patrimonial')
+  })
+
+  it('avisa carnê-leão não pago e ganho de capital', () => {
+    const entrada = entradaBase({
+      lancamentos: [
+        {
+          tipo: 'rendimento_pf', natureza: 'aluguel', beneficiarioCpf: '52998224725',
+          pagador: { documento: CPF_FILHA, nome: 'Inquilina' },
+          valor: reais(12000), despesasAluguel: 0, previdenciaOficial: 0, carneLeaoPago: 0,
+        },
+        {
+          tipo: 'ganho_capital', descricao: 'Venda do carro', dataAlienacao: '2025-05-10',
+          valorAlienacao: reais(80000), custoAquisicao: reais(60000), impostoPago: 0,
+        },
+      ],
+    })
+    expect(codigos(entrada)).toEqual(expect.arrayContaining(['aviso:carne-leao', 'aviso:gcap']))
+  })
+
+  it('avisa renda acima do limite de altas rendas em 2026', () => {
+    const entrada = entradaBase({ anoCalendario: 2026, lancamentos: [salario(700000)] })
+    expect(codigos(entrada)).toContain('aviso:altas-rendas')
+  })
+
+  it('calcula a idade em 31 de dezembro', () => {
+    expect(idadeEm31Dez('2004-12-31', 2025)).toBe(21)
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/alertas.test.ts`
+Esperado: FAIL, porque `shared/fiscal/alertas.ts` não existe.
+
+**Passo 3: Implementar**
+
+```ts
+import type { ResultadoCalculo } from './calculo'
+import { somar } from './dinheiro'
+import { cpfValido } from './documentos'
+import type { DeclaracaoEntrada } from './entrada'
+import type { RegrasAno } from './regras/tipos'
+
+export interface Alerta {
+  nivel: 'bloqueante' | 'aviso'
+  codigo: string
+  mensagem: string
+}
+
+export interface ContextoAlertas {
+  /** CPFs que já aparecem, como titular ou dependente, em OUTRA declaração do mesmo ano. */
+  cpfsEmOutrasDeclaracoes: string[]
+}
+
+/** Idade completa em 31 de dezembro do ano-calendário. */
+export function idadeEm31Dez(dataNascimento: string, ano: number): number {
+  return ano - Number(dataNascimento.slice(0, 4))
+}
+
+const LIMITE_IDADE: Partial<Record<string, number>> = { filho_ate_21: 21, filho_universitario_ate_24: 24 }
+
+export function gerarAlertas(
+  entrada: DeclaracaoEntrada,
+  calculo: ResultadoCalculo,
+  regras: RegrasAno,
+  contexto: ContextoAlertas,
+): Alerta[] {
+  const alertas: Alerta[] = []
+  const bloqueia = (codigo: string, mensagem: string) => alertas.push({ nivel: 'bloqueante', codigo, mensagem })
+  const avisa = (codigo: string, mensagem: string) => alertas.push({ nivel: 'aviso', codigo, mensagem })
+  const ano = entrada.anoCalendario
+
+  if (regras.pendenteVerificacao) {
+    avisa('regras-nao-conferidas', `Os valores das regras de ${ano} ainda não foram conferidos com as fontes oficiais da Receita.`)
+  }
+
+  if (!cpfValido(entrada.titular.cpf)) bloqueia('cpf-titular', `CPF do titular ${entrada.titular.nome} é inválido.`)
+
+  const cpfsDaDeclaracao = new Set([entrada.titular.cpf, ...entrada.dependentes.map((d) => d.cpf)])
+  for (const cpf of cpfsDaDeclaracao) {
+    if (contexto.cpfsEmOutrasDeclaracoes.includes(cpf)) {
+      bloqueia('cpf-duplicado', `O CPF ${cpf} já aparece em outra declaração de ${ano}. Uma pessoa só pode estar em uma declaração.`)
+    }
+  }
+
+  for (const d of entrada.dependentes) {
+    if (!cpfValido(d.cpf)) bloqueia('cpf-dependente', `CPF do dependente ${d.nome} é inválido.`)
+    const limite = LIMITE_IDADE[d.parentesco]
+    const idade = idadeEm31Dez(d.dataNascimento, ano)
+    if (limite !== undefined && idade > limite) {
+      bloqueia('idade-dependente', `${d.nome} tem ${idade} anos em 31/12/${ano}, acima do limite de ${limite} anos para esse tipo de dependente.`)
+    }
+    if (d.parentesco === 'pais_avos') {
+      avisa('renda-pais', `${d.nome} só pode ser dependente se recebeu rendimentos até o limite de isenção do ano. Confira.`)
+    }
+  }
+
+  for (const l of entrada.lancamentos) {
+    if ('beneficiarioCpf' in l && !cpfsDaDeclaracao.has(l.beneficiarioCpf)) {
+      bloqueia('beneficiario-fora', `Há um lançamento para o CPF ${l.beneficiarioCpf}, que não é titular nem dependente desta declaração.`)
+    }
+    if (l.tipo === 'pagamento' && l.reembolso > l.valor) {
+      bloqueia('reembolso-maior', `O reembolso do pagamento a ${l.prestador.nome} é maior que o valor pago.`)
+    }
+    if (l.tipo === 'rendimento_pf' && l.valor > 0 && l.carneLeaoPago === 0) {
+      avisa('carne-leao', `Recebimento de ${l.pagador.nome} (pessoa física) sem carnê-leão pago. Confira se o imposto mensal era devido.`)
+    }
+    if (l.tipo === 'renda_variavel' && l.resultado > 0 && l.impostoPago === 0 && l.mercado !== 'comum') {
+      avisa('darf-renda-variavel', `Lucro em ${l.mercado === 'fii' ? 'FII' : 'day trade'} no mês ${l.mes} sem DARF pago.`)
+    }
+    if (l.tipo === 'ganho_capital') {
+      avisa('gcap', `A venda "${l.descricao}" precisa ser apurada no programa GCAP da Receita e importada na declaração.`)
+    }
+  }
+
+  const temPgbl = entrada.lancamentos.some((l) => l.tipo === 'pagamento' && l.natureza === 'previdencia_privada_pgbl')
+  if (temPgbl && calculo.deducoes.previdenciaOficial === 0) {
+    avisa('pgbl-sem-oficial', 'PGBL só é dedutível para quem contribui para a previdência oficial. A dedução foi zerada.')
+  }
+
+  const variacao = somar(entrada.bens.map((b) => b.saldoAtual - b.saldoAnterior))
+  const { tributaveis, isentos, exclusivos } = calculo.totais
+  const rendaDisponivel = tributaveis + isentos + exclusivos - calculo.completo.impostoDevido
+  if (variacao > rendaDisponivel) {
+    avisa('variacao-patrimonial', 'O patrimônio cresceu mais que a renda declarada. Isso costuma levar à malha fina. Confira bens e rendimentos.')
+  }
+
+  if (regras.limiteAltasRendas !== null && tributaveis + isentos + exclusivos > regras.limiteAltasRendas) {
+    avisa('altas-rendas', 'A renda total passa do limite da tributação mínima de altas rendas. Este app não calcula esse imposto. Procure um contador.')
+  }
+
+  return alertas
+}
+```
+
+**Passo 4: Rodar e ver passar**
+
+Rode: `npx vitest run tests/fiscal/alertas.test.ts`
+Esperado: PASS, 10 testes.
+
+**Passo 5: Commit**
+
+```bash
+git add shared/fiscal/alertas.ts tests/fiscal/alertas.test.ts
+git commit -m "feat(fiscal): alertas de malha fina"
+```
+
+### Tarefa 9: Rótulos, roteiro de preenchimento e ponto de entrada do motor
+
+O roteiro lista, ficha por ficha, o que digitar no programa da Receita. Ele usa os nomes das fichas e não os códigos numéricos, porque os códigos mudam entre versões do programa. Os rótulos ficam num arquivo próprio, porque o roteiro e os formulários usam os mesmos textos.
+
+**Arquivos:**
+- Criar: `shared/fiscal/rotulos.ts`, `shared/fiscal/roteiro.ts`, `shared/fiscal/index.ts`
+- Teste: `tests/fiscal/roteiro.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { analisarDeclaracao } from '../../shared/fiscal'
+import { reais } from '../../shared/fiscal/dinheiro'
+import { CPF_FILHA, entradaBase, pagamento, salario } from './fixtures'
+
+describe('roteiro', () => {
+  const entrada = entradaBase({
+    dependentes: [{ cpf: CPF_FILHA, nome: 'Bia', dataNascimento: '2012-01-01', parentesco: 'filho_ate_21' }],
+    lancamentos: [
+      salario(100000, { previdenciaOficial: reais(9000), impostoRetido: reais(12000) }),
+      pagamento('medico', 8000),
+    ],
+  })
+  const { roteiro } = analisarDeclaracao(entrada, { cpfsEmOutrasDeclaracoes: [] })
+
+  it('lista só as fichas com conteúdo, na ordem do programa', () => {
+    expect(roteiro.map((f) => f.ficha)).toEqual([
+      'Identificação do Contribuinte',
+      'Dependentes',
+      'Rendimentos Tributáveis Recebidos de Pessoa Jurídica',
+      'Pagamentos Efetuados',
+      'Resumo',
+    ])
+  })
+
+  it('traz os campos do informe formatados', () => {
+    const pj = roteiro.find((f) => f.ficha.includes('Pessoa Jurídica'))!
+    expect(pj.itens[0]!.campos).toContainEqual({ rotulo: 'Imposto retido na fonte', valor: 'R$ 12.000,00' })
+    expect(pj.itens[0]!.campos).toContainEqual({ rotulo: 'CNPJ/CPF da fonte pagadora', valor: '11.222.333/0001-81' })
+  })
+
+  it('resume o modelo recomendado', () => {
+    const resumo = roteiro.at(-1)!
+    expect(resumo.instrucao).toContain('por deduções legais (completo)')
+    expect(resumo.itens[0]!.campos.map((c) => c.rotulo)).toContain('Imposto a restituir')
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/roteiro.test.ts`
+Esperado: FAIL, porque `shared/fiscal/index.ts` não existe.
+
+**Passo 3: Criar os rótulos**
+
+`shared/fiscal/rotulos.ts`:
+
+```ts
+import type { Parentesco } from './entrada'
+
+export const PARENTESCO: Record<Parentesco, string> = {
+  conjuge: 'Cônjuge ou companheiro(a)',
+  filho_ate_21: 'Filho(a) ou enteado(a) até 21 anos',
+  filho_universitario_ate_24: 'Filho(a) ou enteado(a) universitário(a) até 24 anos',
+  filho_incapaz: 'Filho(a) ou enteado(a) incapacitado(a) para o trabalho',
+  pais_avos: 'Pais, avós ou bisavós',
+  outro: 'Outro (confira as opções do programa)',
+}
+
+/** Rótulo de cada natureza de lançamento, no vocabulário do programa da Receita. */
+export const NATUREZA: Record<string, string> = {
+  trabalho: 'Trabalho não assalariado',
+  aluguel: 'Aluguéis',
+  outros: 'Outros',
+  lucros_dividendos: 'Lucros e dividendos recebidos',
+  poupanca_lci_lca: 'Rendimentos de poupança, LCI e LCA',
+  aposentadoria_65: 'Parcela isenta de aposentadoria de quem tem 65 anos ou mais',
+  doenca_grave: 'Pensão ou aposentadoria por moléstia grave',
+  indenizacoes_fgts: 'Indenizações por rescisão e FGTS',
+  aplicacoes_financeiras: 'Rendimentos de aplicações financeiras',
+  plr: 'Participação nos lucros ou resultados (PLR)',
+  jcp: 'Juros sobre capital próprio',
+  medico: 'Médicos',
+  dentista: 'Dentistas',
+  psicologo: 'Psicólogos',
+  fisioterapeuta: 'Fisioterapeutas',
+  hospital_clinica_laboratorio: 'Hospitais, clínicas e laboratórios',
+  plano_saude: 'Planos de saúde',
+  outros_saude: 'Outras despesas de saúde',
+  instrucao: 'Instrução (educação)',
+  previdencia_privada_pgbl: 'Previdência complementar (PGBL)',
+  pensao_alimenticia: 'Pensão alimentícia judicial',
+  comum: 'Operações comuns',
+  day_trade: 'Day trade',
+  fii: 'Fundos imobiliários',
+}
+
+export const STATUS_DECLARACAO = {
+  rascunho: 'Rascunho',
+  revisada: 'Revisada',
+  entregue: 'Entregue',
+} as const
+```
+
+**Passo 4: Implementar o roteiro**
+
+`shared/fiscal/roteiro.ts`:
+
+```ts
+import type { ResultadoCalculo } from './calculo'
+import { formatarReais, somar } from './dinheiro'
+import { formatarDocumento } from './documentos'
+import type { DeclaracaoEntrada } from './entrada'
+import { doTipo } from './lancamentos'
+import { NATUREZA, PARENTESCO } from './rotulos'
+
+export interface CampoRoteiro {
+  rotulo: string
+  valor: string
+}
+
+export interface ItemRoteiro {
+  titulo: string
+  campos: CampoRoteiro[]
+}
+
+export interface FichaRoteiro {
+  ficha: string
+  instrucao?: string
+  itens: ItemRoteiro[]
+}
+
+const r = formatarReais
+
+function nomePorCpf(entrada: DeclaracaoEntrada): (cpf: string) => string {
+  const nomes = new Map([entrada.titular, ...entrada.dependentes].map((p) => [p.cpf, p.nome]))
+  return (cpf) => (cpf === entrada.titular.cpf ? 'Titular' : `Dependente ${nomes.get(cpf) ?? cpf}`)
+}
+
+export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalculo): FichaRoteiro[] {
+  const l = entrada.lancamentos
+  const quem = nomePorCpf(entrada)
+  const fichas: FichaRoteiro[] = []
+  const adicionar = (ficha: FichaRoteiro) => {
+    if (ficha.itens.length > 0) fichas.push(ficha)
+  }
+
+  adicionar({
+    ficha: 'Identificação do Contribuinte',
+    itens: [{
+      titulo: entrada.titular.nome,
+      campos: [
+        { rotulo: 'CPF', valor: formatarDocumento(entrada.titular.cpf) },
+        { rotulo: 'Data de nascimento', valor: entrada.titular.dataNascimento.split('-').reverse().join('/') },
+      ],
+    }],
+  })
+
+  adicionar({
+    ficha: 'Dependentes',
+    itens: entrada.dependentes.map((d) => ({
+      titulo: d.nome,
+      campos: [
+        { rotulo: 'Tipo de dependência', valor: PARENTESCO[d.parentesco] },
+        { rotulo: 'CPF', valor: formatarDocumento(d.cpf) },
+        { rotulo: 'Data de nascimento', valor: d.dataNascimento.split('-').reverse().join('/') },
+      ],
+    })),
+  })
+
+  adicionar({
+    ficha: 'Rendimentos Tributáveis Recebidos de Pessoa Jurídica',
+    itens: doTipo(l, 'rendimento_pj').map((x) => ({
+      titulo: `${x.fonte.nome} (${quem(x.beneficiarioCpf)})`,
+      campos: [
+        { rotulo: 'CNPJ/CPF da fonte pagadora', valor: formatarDocumento(x.fonte.documento) },
+        { rotulo: 'Rendimentos recebidos de pessoa jurídica', valor: r(x.rendimentos) },
+        { rotulo: 'Contribuição previdenciária oficial', valor: r(x.previdenciaOficial) },
+        { rotulo: 'Imposto retido na fonte', valor: r(x.impostoRetido) },
+        { rotulo: '13º salário', valor: r(x.decimoTerceiro) },
+        { rotulo: 'IRRF sobre 13º salário', valor: r(x.impostoRetido13) },
+      ],
+    })),
+  })
+
+  adicionar({
+    ficha: 'Rendimentos Tributáveis Recebidos de Pessoa Física e do Exterior',
+    instrucao: 'Se você usou o carnê-leão web, importe os dados dele em vez de digitar mês a mês.',
+    itens: doTipo(l, 'rendimento_pf').map((x) => ({
+      titulo: `${NATUREZA[x.natureza]}: ${x.pagador.nome} (${quem(x.beneficiarioCpf)})`,
+      campos: [
+        { rotulo: 'CPF do pagador', valor: formatarDocumento(x.pagador.documento) },
+        { rotulo: 'Valor recebido no ano', valor: r(x.valor) },
+        ...(x.natureza === 'aluguel' ? [{ rotulo: 'Despesas do aluguel pagas pelo locador', valor: r(x.despesasAluguel) }] : []),
+        { rotulo: 'Previdência oficial', valor: r(x.previdenciaOficial) },
+        { rotulo: 'Carnê-leão pago', valor: r(x.carneLeaoPago) },
+      ],
+    })),
+  })
+
+  adicionar({
+    ficha: 'Rendimentos Isentos e Não Tributáveis',
+    itens: doTipo(l, 'rendimento_isento').map((x) => ({
+      titulo: `${NATUREZA[x.natureza]} (${quem(x.beneficiarioCpf)})`,
+      campos: [
+        { rotulo: 'Fonte pagadora', valor: `${x.fonte.nome} (${formatarDocumento(x.fonte.documento)})` },
+        { rotulo: 'Valor', valor: r(x.valor) },
+      ],
+    })),
+  })
+
+  adicionar({
+    ficha: 'Rendimentos Sujeitos à Tributação Exclusiva/Definitiva',
+    instrucao: 'O 13º salário já entra pela ficha de rendimentos de pessoa jurídica.',
+    itens: doTipo(l, 'rendimento_exclusivo').map((x) => ({
+      titulo: `${NATUREZA[x.natureza]} (${quem(x.beneficiarioCpf)})`,
+      campos: [
+        { rotulo: 'Fonte pagadora', valor: `${x.fonte.nome} (${formatarDocumento(x.fonte.documento)})` },
+        { rotulo: 'Valor líquido', valor: r(x.valor) },
+      ],
+    })),
+  })
+
+  adicionar({
+    ficha: 'Renda Variável',
+    instrucao: 'Preencha cada mês com o resultado do relatório da corretora. Meses sem operação ficam zerados.',
+    itens: doTipo(l, 'renda_variavel')
+      .toSorted((a, b) => a.mes - b.mes)
+      .map((x) => ({
+        titulo: `Mês ${x.mes}: ${NATUREZA[x.mercado]}`,
+        campos: [
+          { rotulo: 'Resultado do mês', valor: r(x.resultado) },
+          { rotulo: 'Imposto pago (DARF)', valor: r(x.impostoPago) },
+        ],
+      })),
+  })
+
+  adicionar({
+    ficha: 'Pagamentos Efetuados',
+    instrucao: 'Escolha no programa o código que corresponde ao tipo indicado em cada item.',
+    itens: doTipo(l, 'pagamento').map((x) => ({
+      titulo: `${NATUREZA[x.natureza]}: ${x.prestador.nome}`,
+      campos: [
+        { rotulo: 'CPF/CNPJ do beneficiário do pagamento', valor: formatarDocumento(x.prestador.documento) },
+        { rotulo: 'Pago para', valor: quem(x.beneficiarioCpf) },
+        { rotulo: 'Valor pago', valor: r(x.valor) },
+        { rotulo: 'Parcela não dedutível/reembolsada', valor: r(x.reembolso) },
+      ],
+    })),
+  })
+
+  adicionar({
+    ficha: 'Bens e Direitos',
+    itens: entrada.bens.map((b) => ({
+      titulo: b.descricao,
+      campos: [
+        { rotulo: 'Grupo e código', valor: `${b.grupo} / ${b.codigo}` },
+        { rotulo: `Situação em 31/12/${entrada.anoCalendario - 1}`, valor: r(b.saldoAnterior) },
+        { rotulo: `Situação em 31/12/${entrada.anoCalendario}`, valor: r(b.saldoAtual) },
+      ],
+    })),
+  })
+
+  adicionar({
+    ficha: 'Ganhos de Capital',
+    instrucao: 'Apure cada venda no programa GCAP e use a opção de importar GCAP na declaração.',
+    itens: doTipo(l, 'ganho_capital').map((x) => ({
+      titulo: x.descricao,
+      campos: [
+        { rotulo: 'Data da venda', valor: x.dataAlienacao.split('-').reverse().join('/') },
+        { rotulo: 'Ganho estimado sem isenções', valor: r(Math.max(0, x.valorAlienacao - x.custoAquisicao)) },
+        { rotulo: 'Imposto pago', valor: r(x.impostoPago) },
+      ],
+    })),
+  })
+
+  const escolhido = calculo[calculo.recomendado]
+  fichas.push({
+    ficha: 'Resumo',
+    instrucao: `Na hora de entregar, escolha o modelo ${calculo.recomendado === 'completo' ? 'por deduções legais (completo)' : 'por desconto simplificado'} e confira se o programa chegou aos mesmos valores.`,
+    itens: [{
+      titulo: 'Valores esperados',
+      campos: [
+        { rotulo: 'Total de rendimentos tributáveis', valor: r(calculo.totais.tributaveis) },
+        { rotulo: 'Imposto devido', valor: r(escolhido.impostoDevido) },
+        { rotulo: 'Imposto já pago', valor: r(calculo.totais.impostoPago) },
+        {
+          rotulo: escolhido.saldo >= 0 ? 'Imposto a pagar' : 'Imposto a restituir',
+          valor: r(Math.abs(escolhido.saldo)),
+        },
+        { rotulo: 'Total de bens em 31/12', valor: r(somar(entrada.bens.map((b) => b.saldoAtual))) },
+      ],
+    }],
+  })
+
+  return fichas
+}
+```
+
+**Passo 5: Criar o ponto de entrada do motor**
+
+`shared/fiscal/index.ts`:
+
+```ts
+import { gerarAlertas, type Alerta, type ContextoAlertas } from './alertas'
+import { calcularDeclaracao, type ResultadoCalculo } from './calculo'
+import type { DeclaracaoEntrada } from './entrada'
+import { obterRegras } from './regras'
+import { gerarRoteiro, type FichaRoteiro } from './roteiro'
+
+export interface Analise {
+  calculo: ResultadoCalculo
+  alertas: Alerta[]
+  roteiro: FichaRoteiro[]
+}
+
+/** Ponto de entrada do motor fiscal: uma declaração entra, cálculo + alertas + roteiro saem. */
+export function analisarDeclaracao(entrada: DeclaracaoEntrada, contexto: ContextoAlertas): Analise {
+  const regras = obterRegras(entrada.anoCalendario)
+  const calculo = calcularDeclaracao(entrada, regras)
+  return {
+    calculo,
+    alertas: gerarAlertas(entrada, calculo, regras, contexto),
+    roteiro: gerarRoteiro(entrada, calculo),
+  }
+}
+
+export type { Alerta, ContextoAlertas } from './alertas'
+export type { ResultadoCalculo, ResultadoModelo, Deducoes } from './calculo'
+export type { DeclaracaoEntrada, DependenteEntrada, PessoaEntrada, BemEntrada, Parentesco } from './entrada'
+export type { FichaRoteiro, ItemRoteiro, CampoRoteiro } from './roteiro'
+export type { Lancamento, TipoLancamento, LancamentoDo } from './lancamentos'
+export { lancamento as esquemaLancamento } from './lancamentos'
+export { anosSuportados } from './regras'
+export { formatarReais, reais } from './dinheiro'
+export { formatarDocumento, cpfValido } from './documentos'
+```
+
+**Passo 6: Rodar e ver passar**
+
+Rode: `npx vitest run tests/fiscal/roteiro.test.ts`
+Esperado: PASS, 3 testes.
+
+**Passo 7: Commit**
+
+```bash
+git add shared/fiscal/rotulos.ts shared/fiscal/roteiro.ts shared/fiscal/index.ts tests/fiscal/roteiro.test.ts
+git commit -m "feat(fiscal): roteiro de preenchimento e ponto de entrada do motor"
+```
+
+### Tarefa 10: Formulários guiados
+
+Cada tipo de lançamento tem um formulário descrito como dados. A tela renderiza qualquer formulário a partir dessa descrição. As dicas apontam o quadro e a linha do informe de rendimentos padrão.
+
+**Arquivos:**
+- Criar: `shared/fiscal/formularios.ts`
+- Teste: `tests/fiscal/formularios.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { describe, expect, it } from 'vitest'
+import {
+  centavosParaTexto,
+  formularios,
+  montarLancamento,
+  obterFormulario,
+  resumirLancamento,
+  textoParaCentavos,
+} from '../../shared/fiscal/formularios'
+import { lancamento } from '../../shared/fiscal/lancamentos'
+import { CNPJ_EMPRESA, CPF_TITULAR, pagamento } from './fixtures'
+
+describe('formularios', () => {
+  it('existe um formulário para cada tipo de lançamento', () => {
+    const tipos = lancamento.options.map((o) => o.shape.tipo.value)
+    expect(formularios.map((f) => f.tipo).toSorted()).toEqual(tipos.toSorted())
+  })
+
+  it('monta um informe de rendimentos válido a partir dos textos digitados', () => {
+    const objeto = montarLancamento(obterFormulario('rendimento_pj'), {
+      beneficiarioCpf: '529.982.247-25',
+      'fonte.nome': 'Empresa Exemplo',
+      'fonte.documento': '11.222.333/0001-81',
+      rendimentos: '100.000,50',
+      previdenciaOficial: '9000',
+      impostoRetido: '12000.10',
+      decimoTerceiro: '',
+      impostoRetido13: '0',
+    })
+
+    expect(objeto).toEqual({
+      tipo: 'rendimento_pj',
+      beneficiarioCpf: CPF_TITULAR,
+      fonte: { nome: 'Empresa Exemplo', documento: CNPJ_EMPRESA },
+      rendimentos: 10000050,
+      previdenciaOficial: 900000,
+      impostoRetido: 1200010,
+      decimoTerceiro: 0,
+      impostoRetido13: 0,
+    })
+    expect(lancamento.safeParse(objeto).success).toBe(true)
+  })
+
+  it('aceita resultado negativo em renda variável', () => {
+    const objeto = montarLancamento(obterFormulario('renda_variavel'), {
+      mes: '3', mercado: 'comum', resultado: '-1.500,00', impostoPago: '0',
+    })
+    expect(objeto).toMatchObject({ mes: 3, resultado: -150000 })
+    expect(lancamento.safeParse(objeto).success).toBe(true)
+  })
+})
+
+describe('conversões e resumo', () => {
+  it('converte textos de dinheiro nos dois sentidos', () => {
+    expect(textoParaCentavos('1.234,56')).toBe(123456)
+    expect(textoParaCentavos('')).toBe(0)
+    expect(centavosParaTexto(123456)).toBe('1234,56')
+    expect(textoParaCentavos(centavosParaTexto(-5050))).toBe(-5050)
+  })
+
+  it('resume um pagamento numa linha', () => {
+    expect(resumirLancamento(pagamento('dentista', 300))).toEqual({
+      titulo: 'Pagamento dedutível (saúde, educação, PGBL, pensão)',
+      detalhe: 'Dentistas: Prestador Exemplo',
+      valor: 30000,
+    })
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/fiscal/formularios.test.ts`
+Esperado: FAIL, porque `shared/fiscal/formularios.ts` não existe.
+
+**Passo 3: Implementar**
+
+```ts
+import { reais, type Centavos } from './dinheiro'
+import type { Lancamento, TipoLancamento } from './lancamentos'
+import { NATUREZA } from './rotulos'
+
+export type TipoCampo = 'dinheiro' | 'dinheiro_com_sinal' | 'texto' | 'documento' | 'pessoa' | 'opcao' | 'mes' | 'data'
+
+export interface CampoFormulario {
+  /** Caminho no objeto do lançamento. Ex.: "fonte.documento". */
+  caminho: string
+  rotulo: string
+  tipo: TipoCampo
+  dica?: string
+  opcoes?: { valor: string; rotulo: string }[]
+}
+
+export interface Formulario {
+  tipo: TipoLancamento
+  titulo: string
+  descricao: string
+  campos: CampoFormulario[]
+}
+
+const opcoes = (...valores: string[]) => valores.map((valor) => ({ valor, rotulo: NATUREZA[valor] ?? valor }))
+const pessoa: CampoFormulario = { caminho: 'beneficiarioCpf', rotulo: 'De quem é', tipo: 'pessoa' }
+const fonte = (rotulo = 'Fonte pagadora'): CampoFormulario[] => [
+  { caminho: 'fonte.nome', rotulo, tipo: 'texto' },
+  { caminho: 'fonte.documento', rotulo: `CNPJ ou CPF (${rotulo.toLowerCase()})`, tipo: 'documento', dica: 'Só números' },
+]
+
+export const formularios: Formulario[] = [
+  {
+    tipo: 'rendimento_pj',
+    titulo: 'Informe de rendimentos (salário, aposentadoria, pró-labore)',
+    descricao: 'Copie os valores do informe que a empresa ou o INSS entrega até o fim de fevereiro.',
+    campos: [
+      pessoa,
+      ...fonte(),
+      { caminho: 'rendimentos', rotulo: 'Total dos rendimentos', tipo: 'dinheiro', dica: 'Quadro 3, linha 1 do informe' },
+      { caminho: 'previdenciaOficial', rotulo: 'Contribuição previdenciária oficial', tipo: 'dinheiro', dica: 'Quadro 3, linha 2' },
+      { caminho: 'impostoRetido', rotulo: 'Imposto retido na fonte', tipo: 'dinheiro', dica: 'Quadro 3, linha 5' },
+      { caminho: 'decimoTerceiro', rotulo: '13º salário', tipo: 'dinheiro', dica: 'Quadro 5, linha 1' },
+      { caminho: 'impostoRetido13', rotulo: 'IRRF sobre o 13º', tipo: 'dinheiro', dica: 'Quadro 5, linha 2' },
+    ],
+  },
+  {
+    tipo: 'rendimento_pf',
+    titulo: 'Recebimento de pessoa física (autônomo, aluguel)',
+    descricao: 'Valores recebidos de pessoas físicas no ano, somados.',
+    campos: [
+      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes('trabalho', 'aluguel', 'outros') },
+      pessoa,
+      { caminho: 'pagador.nome', rotulo: 'Quem pagou', tipo: 'texto' },
+      { caminho: 'pagador.documento', rotulo: 'CPF de quem pagou', tipo: 'documento', dica: 'Só números' },
+      { caminho: 'valor', rotulo: 'Total recebido no ano', tipo: 'dinheiro' },
+      { caminho: 'despesasAluguel', rotulo: 'Despesas do aluguel pagas por você', tipo: 'dinheiro', dica: 'IPTU, condomínio e taxa da imobiliária. Zero se não for aluguel.' },
+      { caminho: 'previdenciaOficial', rotulo: 'INSS pago como autônomo', tipo: 'dinheiro' },
+      { caminho: 'carneLeaoPago', rotulo: 'Carnê-leão pago no ano', tipo: 'dinheiro' },
+    ],
+  },
+  {
+    tipo: 'rendimento_isento',
+    titulo: 'Rendimento isento',
+    descricao: 'Lucros e dividendos, poupança, LCI, LCA, aposentadoria isenta e outros.',
+    campos: [
+      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes('lucros_dividendos', 'poupanca_lci_lca', 'aposentadoria_65', 'doenca_grave', 'indenizacoes_fgts', 'outros') },
+      pessoa,
+      ...fonte(),
+      { caminho: 'valor', rotulo: 'Valor', tipo: 'dinheiro' },
+    ],
+  },
+  {
+    tipo: 'rendimento_exclusivo',
+    titulo: 'Rendimento de tributação exclusiva',
+    descricao: 'Aplicações financeiras, PLR e juros sobre capital próprio. O 13º vai no informe de rendimentos.',
+    campos: [
+      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes('aplicacoes_financeiras', 'plr', 'jcp', 'outros') },
+      pessoa,
+      ...fonte(),
+      { caminho: 'valor', rotulo: 'Valor líquido', tipo: 'dinheiro' },
+      { caminho: 'impostoRetido', rotulo: 'Imposto retido', tipo: 'dinheiro' },
+    ],
+  },
+  {
+    tipo: 'pagamento',
+    titulo: 'Pagamento dedutível (saúde, educação, PGBL, pensão)',
+    descricao: 'Cada recibo ou informe de pagamento. Guarde o comprovante por 5 anos.',
+    campos: [
+      {
+        caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao',
+        opcoes: opcoes('medico', 'dentista', 'psicologo', 'fisioterapeuta', 'hospital_clinica_laboratorio', 'plano_saude', 'outros_saude', 'instrucao', 'previdencia_privada_pgbl', 'pensao_alimenticia'),
+      },
+      { ...pessoa, rotulo: 'Para quem foi o pagamento' },
+      { caminho: 'prestador.nome', rotulo: 'Quem recebeu', tipo: 'texto' },
+      { caminho: 'prestador.documento', rotulo: 'CNPJ ou CPF de quem recebeu', tipo: 'documento', dica: 'Só números' },
+      { caminho: 'valor', rotulo: 'Valor pago', tipo: 'dinheiro' },
+      { caminho: 'reembolso', rotulo: 'Valor reembolsado', tipo: 'dinheiro', dica: 'Pelo plano de saúde ou empresa. Zero se não houve.' },
+    ],
+  },
+  {
+    tipo: 'renda_variavel',
+    titulo: 'Resultado mensal em bolsa',
+    descricao: 'Lucro ou prejuízo do mês, do relatório da corretora. Um lançamento por mês e mercado.',
+    campos: [
+      { caminho: 'mes', rotulo: 'Mês', tipo: 'mes' },
+      { caminho: 'mercado', rotulo: 'Mercado', tipo: 'opcao', opcoes: opcoes('comum', 'day_trade', 'fii') },
+      { caminho: 'resultado', rotulo: 'Resultado do mês', tipo: 'dinheiro_com_sinal', dica: 'Use sinal de menos para prejuízo' },
+      { caminho: 'impostoPago', rotulo: 'DARF pago', tipo: 'dinheiro' },
+    ],
+  },
+  {
+    tipo: 'ganho_capital',
+    titulo: 'Venda de bem (imóvel, veículo, cripto)',
+    descricao: 'O app registra a venda e lembra de apurar no programa GCAP.',
+    campos: [
+      { caminho: 'descricao', rotulo: 'O que foi vendido', tipo: 'texto' },
+      { caminho: 'dataAlienacao', rotulo: 'Data da venda', tipo: 'data' },
+      { caminho: 'valorAlienacao', rotulo: 'Valor da venda', tipo: 'dinheiro' },
+      { caminho: 'custoAquisicao', rotulo: 'Custo de aquisição', tipo: 'dinheiro' },
+      { caminho: 'impostoPago', rotulo: 'Imposto pago', tipo: 'dinheiro' },
+    ],
+  },
+]
+
+export function obterFormulario(tipo: TipoLancamento): Formulario {
+  const formulario = formularios.find((f) => f.tipo === tipo)
+  if (!formulario) throw new Error(`Formulário inexistente: ${tipo}`)
+  return formulario
+}
+
+/** Aceita "1.234,56", "1234,56", "1234.56" e "-50,00". Texto vazio vale zero. */
+export function textoParaCentavos(texto: string): Centavos {
+  const limpo = texto.trim()
+  return reais(Number((limpo.includes(',') ? limpo.replace(/\./g, '').replace(',', '.') : limpo) || '0'))
+}
+
+/** 123456 -> "1234,56", o formato que os campos de texto aceitam de volta. */
+export function centavosParaTexto(valor: Centavos): string {
+  return (valor / 100).toFixed(2).replace('.', ',')
+}
+
+function converter(campo: CampoFormulario, bruto: string): unknown {
+  const texto = bruto.trim()
+  switch (campo.tipo) {
+    case 'dinheiro':
+    case 'dinheiro_com_sinal':
+      return textoParaCentavos(texto)
+    case 'mes':
+      return Number(texto)
+    case 'documento':
+    case 'pessoa':
+      return texto.replace(/\D/g, '')
+    default:
+      return texto
+  }
+}
+
+/** Transforma os textos digitados no formulário no objeto do lançamento (a validação fica com o Zod). */
+export function montarLancamento(formulario: Formulario, valores: Record<string, string>): Record<string, unknown> {
+  const resultado: Record<string, unknown> = { tipo: formulario.tipo }
+  for (const campo of formulario.campos) {
+    const partes = campo.caminho.split('.')
+    let alvo = resultado
+    for (const parte of partes.slice(0, -1)) {
+      alvo = (alvo[parte] ??= {}) as Record<string, unknown>
+    }
+    alvo[partes.at(-1)!] = converter(campo, valores[campo.caminho] ?? '')
+  }
+  return resultado
+}
+
+const VALOR_PRINCIPAL: { [T in TipoLancamento]: (l: Extract<Lancamento, { tipo: T }>) => Centavos } = {
+  rendimento_pj: (l) => l.rendimentos,
+  rendimento_pf: (l) => l.valor,
+  rendimento_isento: (l) => l.valor,
+  rendimento_exclusivo: (l) => l.valor,
+  pagamento: (l) => l.valor,
+  renda_variavel: (l) => l.resultado,
+  ganho_capital: (l) => l.valorAlienacao,
+}
+
+/** Uma linha legível para listar o lançamento na tela. */
+export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: string; valor: Centavos } {
+  const titulo = obterFormulario(l.tipo).titulo
+  const valor = (VALOR_PRINCIPAL[l.tipo] as (x: Lancamento) => Centavos)(l)
+  switch (l.tipo) {
+    case 'rendimento_pj':
+    case 'rendimento_isento':
+    case 'rendimento_exclusivo':
+      return { titulo, detalhe: 'natureza' in l ? `${NATUREZA[l.natureza]}: ${l.fonte.nome}` : l.fonte.nome, valor }
+    case 'rendimento_pf':
+      return { titulo, detalhe: `${NATUREZA[l.natureza]}: ${l.pagador.nome}`, valor }
+    case 'pagamento':
+      return { titulo, detalhe: `${NATUREZA[l.natureza]}: ${l.prestador.nome}`, valor }
+    case 'renda_variavel':
+      return { titulo, detalhe: `Mês ${l.mes}, ${NATUREZA[l.mercado]}`, valor }
+    case 'ganho_capital':
+      return { titulo, detalhe: l.descricao, valor }
+  }
+}
+```
+
+**Passo 4: Rodar a suíte inteira do motor**
+
+Rode: `npx vitest run tests/fiscal`
+Esperado: PASS, 48 testes em 9 arquivos.
+
+**Passo 5: Commit**
+
+```bash
+git add shared/fiscal/formularios.ts tests/fiscal/formularios.test.ts
+git commit -m "feat(fiscal): formulários guiados por tipo de lançamento"
+```
+
+### Tarefa 11: Conferir as regras com as fontes oficiais
+
+Esta tarefa é manual e não pode ser pulada. Um valor errado nas regras muda o imposto de toda a família. Ela pode ser feita em paralelo com as fases 2 e 3.
+
+**Arquivos:**
+- Modificar: `shared/fiscal/regras/2025.ts` e `shared/fiscal/regras/2026.ts`
+- Criar: `tests/fiscal/caso-real-2025.test.ts`
+
+**Passo 1: Conferir 2025 com a Receita**
+
+No site da Receita Federal, abra o "Perguntas e Respostas IRPF 2026" e a tabela progressiva anual do ano-calendário 2025. Confira cada valor:
+
+| Campo | Valor no arquivo |
+|---|---|
+| Faixa isenta até | R$ 28.467,20 |
+| 7,5% até / deduzir | R$ 33.919,80 / R$ 2.135,04 |
+| 15% até / deduzir | R$ 45.012,60 / R$ 4.679,03 |
+| 22,5% até / deduzir | R$ 55.976,16 / R$ 8.054,97 |
+| 27,5% deduzir | R$ 10.853,78 |
+| Limite do desconto simplificado | R$ 16.754,34 |
+| Dedução por dependente | R$ 2.275,08 |
+| Limite de educação por pessoa | R$ 3.561,50 |
+
+Corrija o que estiver diferente e rode `npm test`.
+
+**Passo 2: Comparar com uma declaração real já entregue**
+
+Escolha uma declaração da família do ano-calendário 2025 já entregue. Lance os mesmos dados no motor e compare com o "imposto devido" do recibo. Grave o caso como teste, com nomes e CPFs trocados pelos dos dados de teste:
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { calcularDeclaracao } from '../../shared/fiscal/calculo'
+import { reais } from '../../shared/fiscal/dinheiro'
+import { obterRegras } from '../../shared/fiscal/regras'
+import { entradaBase, pagamento, salario } from './fixtures'
+
+describe('caso real anonimizado, ano-calendário 2025', () => {
+  it('bate com o imposto devido do programa da Receita', () => {
+    const entrada = entradaBase({
+      lancamentos: [
+        // Copie aqui os valores do informe e dos recibos, trocando nomes e CPFs.
+        salario(0, { previdenciaOficial: reais(0), impostoRetido: reais(0) }),
+        pagamento('medico', 0),
+      ],
+    })
+    const r = calcularDeclaracao(entrada, obterRegras(2025))
+    // Valores do recibo de entrega. Diferença de até 1 centavo é arredondamento.
+    expect(Math.abs(r.completo.impostoDevido - reais(0))).toBeLessThanOrEqual(1)
+    expect(Math.abs(r.simplificado.impostoDevido - reais(0))).toBeLessThanOrEqual(1)
+  })
+})
+```
+
+Se a diferença passar de 1 centavo, ache a regra errada antes de seguir. Só então mude `pendenteVerificacao` para `false` em `2025.ts`.
+
+**Passo 3: Marcar 2026 para revisão**
+
+As regras do ano-calendário 2026 só saem quando a Receita publicar o programa do IRPF 2027, por volta de março de 2027. Até lá, `2026.ts` fica com `pendenteVerificacao: true`, e o app avisa isso em toda declaração de 2026. Quando as regras saírem, confira a tabela, o limite do desconto simplificado e os quatro números da redução: R$ 60.000,00, R$ 88.200,00, R$ 8.429,73 e 0,095575.
+
+**Passo 4: Commit**
+
+```bash
+git add shared/fiscal/regras tests/fiscal/caso-real-2025.test.ts
+git commit -m "test(fiscal): confere regras de 2025 com declaração real"
+```
+
+---
+
+## Fase 2: Banco de dados e API
+
+### Tarefa 12: Esquema do banco e migração
+
+Uma pessoa da família existe uma vez só na tabela `pessoas`, seja titular ou dependente. A tabela `dependentes` repete o ano-calendário para o próprio banco impedir que alguém seja dependente em duas declarações do mesmo ano.
+
+**Arquivos:**
+- Criar: `server/db/schema.ts`, `server/db/cliente.ts`, `drizzle.config.ts`
+- Gerado: `server/db/migracoes/0000_inicial.sql` e `server/db/migracoes/meta/`
+
+**Passo 1: Escrever o esquema**
+
+`server/db/schema.ts`:
+
+```ts
+import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import type { Lancamento } from '../../shared/fiscal/lancamentos'
+
+export const pessoas = sqliteTable('pessoas', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  nome: text('nome').notNull(),
+  cpf: text('cpf').notNull().unique(),
+  dataNascimento: text('data_nascimento').notNull(),
+})
+
+export const declaracoes = sqliteTable(
+  'declaracoes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    pessoaId: integer('pessoa_id').notNull().references(() => pessoas.id),
+    anoCalendario: integer('ano_calendario').notNull(),
+    status: text('status', { enum: ['rascunho', 'revisada', 'entregue'] }).notNull().default('rascunho'),
+  },
+  (t) => [uniqueIndex('declaracao_pessoa_ano').on(t.pessoaId, t.anoCalendario)],
+)
+
+export const dependentes = sqliteTable(
+  'dependentes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    declaracaoId: integer('declaracao_id').notNull().references(() => declaracoes.id, { onDelete: 'cascade' }),
+    pessoaId: integer('pessoa_id').notNull().references(() => pessoas.id),
+    // Repetido aqui para o banco garantir: uma pessoa é dependente em no máximo uma declaração por ano.
+    anoCalendario: integer('ano_calendario').notNull(),
+    parentesco: text('parentesco', {
+      enum: ['conjuge', 'filho_ate_21', 'filho_universitario_ate_24', 'filho_incapaz', 'pais_avos', 'outro'],
+    }).notNull(),
+  },
+  (t) => [uniqueIndex('dependente_pessoa_ano').on(t.pessoaId, t.anoCalendario)],
+)
+
+export const lancamentos = sqliteTable('lancamentos', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  declaracaoId: integer('declaracao_id').notNull().references(() => declaracoes.id, { onDelete: 'cascade' }),
+  tipo: text('tipo').notNull(),
+  dados: text('dados', { mode: 'json' }).$type<Lancamento>().notNull(),
+})
+
+export const bens = sqliteTable('bens', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  declaracaoId: integer('declaracao_id').notNull().references(() => declaracoes.id, { onDelete: 'cascade' }),
+  grupo: text('grupo').notNull(),
+  codigo: text('codigo').notNull(),
+  descricao: text('descricao').notNull(),
+  saldoAnterior: integer('saldo_anterior').notNull().default(0),
+  saldoAtual: integer('saldo_atual').notNull().default(0),
+})
+```
+
+**Passo 2: Configurar o drizzle-kit**
+
+`drizzle.config.ts`:
+
+```ts
+import { defineConfig } from 'drizzle-kit'
+
+export default defineConfig({
+  dialect: 'sqlite',
+  schema: './server/db/schema.ts',
+  out: './server/db/migracoes',
+})
+```
+
+**Passo 3: Gerar a migração**
+
+Rode: `npm run db:generate -- --name inicial`
+Esperado: `5 tables` e o arquivo `server/db/migracoes/0000_inicial.sql`. O conteúdo deve ser este:
+
+```sql
+CREATE TABLE `bens` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`declaracao_id` integer NOT NULL,
+	`grupo` text NOT NULL,
+	`codigo` text NOT NULL,
+	`descricao` text NOT NULL,
+	`saldo_anterior` integer DEFAULT 0 NOT NULL,
+	`saldo_atual` integer DEFAULT 0 NOT NULL,
+	FOREIGN KEY (`declaracao_id`) REFERENCES `declaracoes`(`id`) ON UPDATE no action ON DELETE cascade
+);
+--> statement-breakpoint
+CREATE TABLE `declaracoes` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`pessoa_id` integer NOT NULL,
+	`ano_calendario` integer NOT NULL,
+	`status` text DEFAULT 'rascunho' NOT NULL,
+	FOREIGN KEY (`pessoa_id`) REFERENCES `pessoas`(`id`) ON UPDATE no action ON DELETE no action
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `declaracao_pessoa_ano` ON `declaracoes` (`pessoa_id`,`ano_calendario`);--> statement-breakpoint
+CREATE TABLE `dependentes` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`declaracao_id` integer NOT NULL,
+	`pessoa_id` integer NOT NULL,
+	`ano_calendario` integer NOT NULL,
+	`parentesco` text NOT NULL,
+	FOREIGN KEY (`declaracao_id`) REFERENCES `declaracoes`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`pessoa_id`) REFERENCES `pessoas`(`id`) ON UPDATE no action ON DELETE no action
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `dependente_pessoa_ano` ON `dependentes` (`pessoa_id`,`ano_calendario`);--> statement-breakpoint
+CREATE TABLE `lancamentos` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`declaracao_id` integer NOT NULL,
+	`tipo` text NOT NULL,
+	`dados` text NOT NULL,
+	FOREIGN KEY (`declaracao_id`) REFERENCES `declaracoes`(`id`) ON UPDATE no action ON DELETE cascade
+);
+--> statement-breakpoint
+CREATE TABLE `pessoas` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`nome` text NOT NULL,
+	`cpf` text NOT NULL,
+	`data_nascimento` text NOT NULL
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `pessoas_cpf_unique` ON `pessoas` (`cpf`);
+```
+
+**Passo 4: Escrever o cliente do banco**
+
+O cliente aplica as migrações sempre que abre o banco. Nos testes, o banco fica em memória.
+
+`server/db/cliente.ts`:
+
+```ts
+import { mkdirSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import Database from 'better-sqlite3'
+import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import * as schema from './schema'
+
+/** Abre (ou cria) o banco e aplica as migrações pendentes. Use ':memory:' nos testes. */
+export function criarBanco(arquivo: string) {
+  if (arquivo !== ':memory:') mkdirSync(dirname(arquivo), { recursive: true })
+  const sqlite = new Database(arquivo)
+  sqlite.pragma('journal_mode = WAL')
+  sqlite.pragma('foreign_keys = ON')
+  const db = drizzle(sqlite, { schema })
+  migrate(db, { migrationsFolder: resolve('server/db/migracoes') })
+  return db
+}
+
+export type BancoDeDados = ReturnType<typeof criarBanco>
+```
+
+**Passo 5: Commit**
+
+O cliente é testado na próxima tarefa.
+
+```bash
+git add server/db drizzle.config.ts
+git commit -m "feat(db): esquema SQLite e migração inicial"
+```
+
+### Tarefa 13: Repositório de pessoas
+
+**Arquivos:**
+- Criar: `server/repositorio/erros.ts`, `server/repositorio/pessoas.ts`
+- Criar: `tests/server/ajuda.ts`
+- Teste: `tests/server/pessoas.test.ts`
+
+**Passo 1: Criar a ajuda dos testes de servidor**
+
+`tests/server/ajuda.ts`:
+
+```ts
+import { expect } from 'vitest'
+import type { BancoDeDados } from '../../server/db/cliente'
+import { ErroNegocio } from '../../server/repositorio/erros'
+import { criarPessoa } from '../../server/repositorio/pessoas'
+import { CPF_FILHA, CPF_FILHO, CPF_TITULAR } from '../fiscal/fixtures'
+
+/** Cadastra Ana (titular), Bia (filha) e Caio (cônjuge) num banco de teste. */
+export function familia(db: BancoDeDados) {
+  const ana = criarPessoa(db, { nome: 'Ana', cpf: CPF_TITULAR, dataNascimento: '1985-03-10' })
+  const bia = criarPessoa(db, { nome: 'Bia', cpf: CPF_FILHA, dataNascimento: '2012-01-01' })
+  const caio = criarPessoa(db, { nome: 'Caio', cpf: CPF_FILHO, dataNascimento: '1983-07-20' })
+  return { ana, bia, caio }
+}
+
+export function esperarErro(fn: () => unknown, status: number) {
+  try {
+    fn()
+  } catch (erro) {
+    expect(erro).toBeInstanceOf(ErroNegocio)
+    expect((erro as ErroNegocio).status).toBe(status)
+    return
+  }
+  throw new Error('Era esperado um ErroNegocio')
+}
+```
+
+**Passo 2: Escrever o teste**
+
+```ts
+import { beforeEach, describe, expect, it } from 'vitest'
+import { criarBanco, type BancoDeDados } from '../../server/db/cliente'
+import { criarPessoa, listarPessoas } from '../../server/repositorio/pessoas'
+import { CPF_TITULAR } from '../fiscal/fixtures'
+import { esperarErro, familia } from './ajuda'
+
+let db: BancoDeDados
+beforeEach(() => {
+  db = criarBanco(':memory:')
+})
+
+describe('pessoas', () => {
+  it('cria e lista em ordem alfabética', () => {
+    familia(db)
+    expect(listarPessoas(db).map((p) => p.nome)).toEqual(['Ana', 'Bia', 'Caio'])
+  })
+
+  it('recusa CPF repetido', () => {
+    familia(db)
+    esperarErro(() => criarPessoa(db, { nome: 'Outra', cpf: CPF_TITULAR, dataNascimento: '1990-01-01' }), 409)
+  })
+})
+```
+
+**Passo 3: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/server/pessoas.test.ts`
+Esperado: FAIL, porque `server/repositorio/erros.ts` não existe.
+
+**Passo 4: Implementar o erro de negócio**
+
+`server/repositorio/erros.ts`:
+
+```ts
+/** Erro esperado de regra de negócio. As rotas da API o transformam na resposta HTTP com o mesmo status. */
+export class ErroNegocio extends Error {
+  constructor(
+    public status: 400 | 404 | 409,
+    mensagem: string,
+  ) {
+    super(mensagem)
+  }
+}
+```
+
+**Passo 5: Implementar o repositório**
+
+`server/repositorio/pessoas.ts`:
+
+```ts
+import { eq } from 'drizzle-orm'
+import { z } from 'zod'
+import { esquemaCpf } from '../../shared/fiscal/lancamentos'
+import type { BancoDeDados } from '../db/cliente'
+import { pessoas } from '../db/schema'
+import { ErroNegocio } from './erros'
+
+export const esquemaNovaPessoa = z.object({
+  nome: z.string().trim().min(1, 'Informe o nome'),
+  cpf: esquemaCpf,
+  dataNascimento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data no formato AAAA-MM-DD'),
+})
+
+export function listarPessoas(db: BancoDeDados) {
+  return db.select().from(pessoas).orderBy(pessoas.nome).all()
+}
+
+export function criarPessoa(db: BancoDeDados, dados: z.infer<typeof esquemaNovaPessoa>) {
+  const existente = db.select().from(pessoas).where(eq(pessoas.cpf, dados.cpf)).get()
+  if (existente) throw new ErroNegocio(409, `Já existe uma pessoa com o CPF ${dados.cpf}: ${existente.nome}.`)
+  return db.insert(pessoas).values(dados).returning().get()
+}
+```
+
+**Passo 6: Rodar e ver passar**
+
+Rode: `npx vitest run tests/server/pessoas.test.ts`
+Esperado: PASS, 2 testes.
+
+**Passo 7: Commit**
+
+```bash
+git add server/repositorio/erros.ts server/repositorio/pessoas.ts tests/server/ajuda.ts tests/server/pessoas.test.ts
+git commit -m "feat(db): repositório de pessoas"
+```
+
+### Tarefa 14: Repositório de declarações, dependentes, lançamentos e bens
+
+**Arquivos:**
+- Criar: `server/repositorio/declaracoes.ts`
+- Teste: `tests/server/declaracoes.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { beforeEach, describe, expect, it } from 'vitest'
+import { criarBanco, type BancoDeDados } from '../../server/db/cliente'
+import {
+  adicionarBem,
+  adicionarDependente,
+  adicionarLancamento,
+  atualizarBem,
+  atualizarStatus,
+  criarDeclaracao,
+  obterDeclaracao,
+  removerLancamento,
+} from '../../server/repositorio/declaracoes'
+import { reais } from '../../shared/fiscal/dinheiro'
+import { salario } from '../fiscal/fixtures'
+import { esperarErro, familia } from './ajuda'
+
+let db: BancoDeDados
+beforeEach(() => {
+  db = criarBanco(':memory:')
+})
+
+describe('declarações', () => {
+  it('recusa ano sem regras e declaração repetida', () => {
+    const { ana } = familia(db)
+    esperarErro(() => criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2019 }), 400)
+    criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    esperarErro(() => criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 }), 409)
+  })
+
+  it('devolve 404 para declaração inexistente e muda o status', () => {
+    const { ana } = familia(db)
+    esperarErro(() => obterDeclaracao(db, 999), 404)
+    const d = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    expect(atualizarStatus(db, d.id, { status: 'entregue' }).status).toBe('entregue')
+  })
+
+  it('o mesmo dependente não entra em duas declarações do mesmo ano', () => {
+    const { ana, bia, caio } = familia(db)
+    const daAna = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    const doCaio = criarDeclaracao(db, { pessoaId: caio.id, anoCalendario: 2025 })
+    adicionarDependente(db, daAna.id, { pessoaId: bia.id, parentesco: 'filho_ate_21' })
+    esperarErro(() => adicionarDependente(db, doCaio.id, { pessoaId: bia.id, parentesco: 'filho_ate_21' }), 409)
+    esperarErro(() => adicionarDependente(db, daAna.id, { pessoaId: ana.id, parentesco: 'outro' }), 400)
+  })
+
+  it('valida o lançamento antes de gravar', () => {
+    const { ana } = familia(db)
+    const d = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    esperarErro(() => adicionarLancamento(db, d.id, { tipo: 'rendimento_pj', rendimentos: -1 }), 400)
+    const l = adicionarLancamento(db, d.id, salario(50000))
+    expect(obterDeclaracao(db, d.id).lancamentos).toHaveLength(1)
+    removerLancamento(db, d.id, l.id)
+    expect(obterDeclaracao(db, d.id).lancamentos).toHaveLength(0)
+  })
+
+  it('atualiza o saldo de um bem', () => {
+    const { ana } = familia(db)
+    const d = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    const bem = adicionarBem(db, d.id, { grupo: '06', codigo: '01', descricao: 'Conta corrente', saldoAnterior: 0, saldoAtual: 0 })
+    expect(atualizarBem(db, d.id, bem.id, { ...bem, saldoAtual: reais(1500) }).saldoAtual).toBe(reais(1500))
+    esperarErro(() => atualizarBem(db, d.id, 999, bem), 404)
+  })
+
+  it('leva os bens para o ano seguinte com o saldo atual como anterior', () => {
+    const { ana } = familia(db)
+    const d2025 = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    adicionarBem(db, d2025.id, { grupo: '01', codigo: '11', descricao: 'Apartamento', saldoAnterior: reais(200000), saldoAtual: reais(250000) })
+    const d2026 = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2026 })
+    expect(obterDeclaracao(db, d2026.id).bens).toMatchObject([
+      { descricao: 'Apartamento', saldoAnterior: reais(250000), saldoAtual: reais(250000) },
+    ])
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/server/declaracoes.test.ts`
+Esperado: FAIL, porque `server/repositorio/declaracoes.ts` não existe.
+
+**Passo 3: Implementar**
+
+```ts
+import { and, desc, eq, lt } from 'drizzle-orm'
+import { z } from 'zod'
+import { esquemaLancamento } from '../../shared/fiscal'
+import { anosSuportados } from '../../shared/fiscal/regras'
+import type { BancoDeDados } from '../db/cliente'
+import { bens, declaracoes, dependentes, lancamentos, pessoas } from '../db/schema'
+import { ErroNegocio } from './erros'
+
+export const esquemaNovaDeclaracao = z.object({
+  pessoaId: z.number().int().positive(),
+  anoCalendario: z.number().int(),
+})
+
+export const esquemaStatus = z.object({ status: z.enum(['rascunho', 'revisada', 'entregue']) })
+
+export const esquemaNovoDependente = z.object({
+  pessoaId: z.number().int().positive(),
+  parentesco: z.enum(['conjuge', 'filho_ate_21', 'filho_universitario_ate_24', 'filho_incapaz', 'pais_avos', 'outro']),
+})
+
+const centavos = z.number().int().nonnegative()
+export const esquemaBem = z.object({
+  grupo: z.string().regex(/^\d{2}$/, 'Grupo com 2 dígitos'),
+  codigo: z.string().regex(/^\d{2}$/, 'Código com 2 dígitos'),
+  descricao: z.string().trim().min(1, 'Descreva o bem'),
+  saldoAnterior: centavos,
+  saldoAtual: centavos,
+})
+
+export function listarDeclaracoes(db: BancoDeDados) {
+  return db
+    .select({
+      id: declaracoes.id,
+      anoCalendario: declaracoes.anoCalendario,
+      status: declaracoes.status,
+      pessoaId: pessoas.id,
+      titular: pessoas.nome,
+    })
+    .from(declaracoes)
+    .innerJoin(pessoas, eq(pessoas.id, declaracoes.pessoaId))
+    .orderBy(desc(declaracoes.anoCalendario), pessoas.nome)
+    .all()
+}
+
+export function criarDeclaracao(db: BancoDeDados, dados: z.infer<typeof esquemaNovaDeclaracao>) {
+  if (!anosSuportados.includes(dados.anoCalendario)) {
+    throw new ErroNegocio(400, `Ano-calendário sem regras: ${dados.anoCalendario}. Anos suportados: ${anosSuportados.join(', ')}.`)
+  }
+  const existente = db
+    .select()
+    .from(declaracoes)
+    .where(and(eq(declaracoes.pessoaId, dados.pessoaId), eq(declaracoes.anoCalendario, dados.anoCalendario)))
+    .get()
+  if (existente) throw new ErroNegocio(409, `Essa pessoa já tem declaração de ${dados.anoCalendario}.`)
+
+  return db.transaction((tx) => {
+    const nova = tx.insert(declaracoes).values(dados).returning().get()
+    // Bens da declaração anterior entram com o saldo atual dela como saldo anterior desta.
+    const anterior = tx
+      .select()
+      .from(declaracoes)
+      .where(and(eq(declaracoes.pessoaId, dados.pessoaId), lt(declaracoes.anoCalendario, dados.anoCalendario)))
+      .orderBy(desc(declaracoes.anoCalendario))
+      .get()
+    if (anterior) {
+      const bensAnteriores = tx.select().from(bens).where(eq(bens.declaracaoId, anterior.id)).all()
+      for (const b of bensAnteriores) {
+        tx.insert(bens).values({
+          declaracaoId: nova.id,
+          grupo: b.grupo,
+          codigo: b.codigo,
+          descricao: b.descricao,
+          saldoAnterior: b.saldoAtual,
+          saldoAtual: b.saldoAtual,
+        }).run()
+      }
+    }
+    return nova
+  })
+}
+
+export function obterDeclaracao(db: BancoDeDados, id: number) {
+  const declaracao = db.select().from(declaracoes).where(eq(declaracoes.id, id)).get()
+  if (!declaracao) throw new ErroNegocio(404, `Declaração ${id} não encontrada.`)
+  const titular = db.select().from(pessoas).where(eq(pessoas.id, declaracao.pessoaId)).get()!
+  const deps = db
+    .select({ id: dependentes.id, parentesco: dependentes.parentesco, pessoa: pessoas })
+    .from(dependentes)
+    .innerJoin(pessoas, eq(pessoas.id, dependentes.pessoaId))
+    .where(eq(dependentes.declaracaoId, id))
+    .all()
+  return {
+    ...declaracao,
+    titular,
+    dependentes: deps,
+    lancamentos: db.select().from(lancamentos).where(eq(lancamentos.declaracaoId, id)).all(),
+    bens: db.select().from(bens).where(eq(bens.declaracaoId, id)).all(),
+  }
+}
+
+export type DeclaracaoCompleta = ReturnType<typeof obterDeclaracao>
+
+export function atualizarStatus(db: BancoDeDados, id: number, dados: z.infer<typeof esquemaStatus>) {
+  obterDeclaracao(db, id)
+  return db.update(declaracoes).set(dados).where(eq(declaracoes.id, id)).returning().get()
+}
+
+export function adicionarDependente(db: BancoDeDados, declaracaoId: number, dados: z.infer<typeof esquemaNovoDependente>) {
+  const declaracao = obterDeclaracao(db, declaracaoId)
+  if (dados.pessoaId === declaracao.pessoaId) throw new ErroNegocio(400, 'O titular não pode ser dependente de si mesmo.')
+  const jaDependente = db
+    .select()
+    .from(dependentes)
+    .where(and(eq(dependentes.pessoaId, dados.pessoaId), eq(dependentes.anoCalendario, declaracao.anoCalendario)))
+    .get()
+  if (jaDependente) {
+    throw new ErroNegocio(409, `Essa pessoa já é dependente em outra declaração de ${declaracao.anoCalendario}.`)
+  }
+  return db
+    .insert(dependentes)
+    .values({ ...dados, declaracaoId, anoCalendario: declaracao.anoCalendario })
+    .returning()
+    .get()
+}
+
+export function removerDependente(db: BancoDeDados, declaracaoId: number, dependenteId: number) {
+  db.delete(dependentes).where(and(eq(dependentes.id, dependenteId), eq(dependentes.declaracaoId, declaracaoId))).run()
+}
+
+export function adicionarLancamento(db: BancoDeDados, declaracaoId: number, dados: unknown) {
+  obterDeclaracao(db, declaracaoId)
+  const resultado = esquemaLancamento.safeParse(dados)
+  if (!resultado.success) throw new ErroNegocio(400, z.prettifyError(resultado.error))
+  return db
+    .insert(lancamentos)
+    .values({ declaracaoId, tipo: resultado.data.tipo, dados: resultado.data })
+    .returning()
+    .get()
+}
+
+export function removerLancamento(db: BancoDeDados, declaracaoId: number, lancamentoId: number) {
+  db.delete(lancamentos).where(and(eq(lancamentos.id, lancamentoId), eq(lancamentos.declaracaoId, declaracaoId))).run()
+}
+
+export function adicionarBem(db: BancoDeDados, declaracaoId: number, dados: z.infer<typeof esquemaBem>) {
+  obterDeclaracao(db, declaracaoId)
+  return db.insert(bens).values({ ...dados, declaracaoId }).returning().get()
+}
+
+export function atualizarBem(db: BancoDeDados, declaracaoId: number, bemId: number, dados: z.infer<typeof esquemaBem>) {
+  const atualizado = db
+    .update(bens)
+    .set(dados)
+    .where(and(eq(bens.id, bemId), eq(bens.declaracaoId, declaracaoId)))
+    .returning()
+    .get()
+  if (!atualizado) throw new ErroNegocio(404, `Bem ${bemId} não encontrado.`)
+  return atualizado
+}
+
+export function removerBem(db: BancoDeDados, declaracaoId: number, bemId: number) {
+  db.delete(bens).where(and(eq(bens.id, bemId), eq(bens.declaracaoId, declaracaoId))).run()
+}
+```
+
+**Passo 4: Rodar e ver passar**
+
+Rode: `npx vitest run tests/server/declaracoes.test.ts`
+Esperado: PASS, 6 testes.
+
+**Passo 5: Commit**
+
+```bash
+git add server/repositorio/declaracoes.ts tests/server/declaracoes.test.ts
+git commit -m "feat(db): repositório de declarações"
+```
+
+### Tarefa 15: Análise a partir do banco e painel da família
+
+Esta camada liga o banco ao motor fiscal. Ela também descobre quem já aparece em outra declaração do mesmo ano.
+
+**Arquivos:**
+- Criar: `server/repositorio/analise.ts`
+- Teste: `tests/server/analise.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import { beforeEach, describe, expect, it } from 'vitest'
+import { criarBanco, type BancoDeDados } from '../../server/db/cliente'
+import { analisar, painelDaFamilia } from '../../server/repositorio/analise'
+import { adicionarDependente, adicionarLancamento, criarDeclaracao } from '../../server/repositorio/declaracoes'
+import { reais } from '../../shared/fiscal/dinheiro'
+import { salario } from '../fiscal/fixtures'
+import { familia } from './ajuda'
+
+let db: BancoDeDados
+beforeEach(() => {
+  db = criarBanco(':memory:')
+})
+
+describe('análise', () => {
+  it('analisa a declaração a partir do banco', () => {
+    const { ana, bia } = familia(db)
+    const d = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    adicionarDependente(db, d.id, { pessoaId: bia.id, parentesco: 'filho_ate_21' })
+    adicionarLancamento(db, d.id, salario(100000, { impostoRetido: reais(15000) }))
+
+    const r = analisar(db, d.id)
+    expect(r.declaracao.titular).toBe('Ana')
+    expect(r.calculo.totais.tributaveis).toBe(reais(100000))
+    expect(r.calculo.deducoes.dependentes).toBe(reais(2275.08))
+  })
+
+  it('aponta titular que também é dependente em outra declaração', () => {
+    const { ana, caio } = familia(db)
+    const daAna = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    criarDeclaracao(db, { pessoaId: caio.id, anoCalendario: 2025 })
+    adicionarDependente(db, daAna.id, { pessoaId: caio.id, parentesco: 'conjuge' })
+
+    const painel = painelDaFamilia(db)
+    expect(painel.find((p) => p.titular === 'Caio')!.bloqueantes).toBe(1)
+    expect(painel.find((p) => p.titular === 'Ana')!.bloqueantes).toBe(1)
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/server/analise.test.ts`
+Esperado: FAIL, porque `server/repositorio/analise.ts` não existe.
+
+**Passo 3: Implementar**
+
+```ts
+import { and, eq, ne } from 'drizzle-orm'
+import { analisarDeclaracao, type DeclaracaoEntrada } from '../../shared/fiscal'
+import type { BancoDeDados } from '../db/cliente'
+import { declaracoes, dependentes, pessoas } from '../db/schema'
+import { listarDeclaracoes, obterDeclaracao, type DeclaracaoCompleta } from './declaracoes'
+
+export function paraEntrada(d: DeclaracaoCompleta): DeclaracaoEntrada {
+  const pessoa = (p: { cpf: string; nome: string; dataNascimento: string }) => ({
+    cpf: p.cpf,
+    nome: p.nome,
+    dataNascimento: p.dataNascimento,
+  })
+  return {
+    anoCalendario: d.anoCalendario,
+    titular: pessoa(d.titular),
+    dependentes: d.dependentes.map((dep) => ({ ...pessoa(dep.pessoa), parentesco: dep.parentesco })),
+    lancamentos: d.lancamentos.map((l) => l.dados),
+    bens: d.bens.map(({ grupo, codigo, descricao, saldoAnterior, saldoAtual }) => ({ grupo, codigo, descricao, saldoAnterior, saldoAtual })),
+  }
+}
+
+/** CPFs que aparecem como titular ou dependente em outras declarações do mesmo ano. */
+export function cpfsEmOutrasDeclaracoes(db: BancoDeDados, declaracaoId: number, anoCalendario: number): string[] {
+  const outras = and(eq(declaracoes.anoCalendario, anoCalendario), ne(declaracoes.id, declaracaoId))
+  const titulares = db
+    .select({ cpf: pessoas.cpf })
+    .from(declaracoes)
+    .innerJoin(pessoas, eq(pessoas.id, declaracoes.pessoaId))
+    .where(outras)
+    .all()
+  const deps = db
+    .select({ cpf: pessoas.cpf })
+    .from(dependentes)
+    .innerJoin(declaracoes, eq(declaracoes.id, dependentes.declaracaoId))
+    .innerJoin(pessoas, eq(pessoas.id, dependentes.pessoaId))
+    .where(outras)
+    .all()
+  return [...titulares, ...deps].map((p) => p.cpf)
+}
+
+export function analisar(db: BancoDeDados, declaracaoId: number) {
+  const declaracao = obterDeclaracao(db, declaracaoId)
+  const analise = analisarDeclaracao(paraEntrada(declaracao), {
+    cpfsEmOutrasDeclaracoes: cpfsEmOutrasDeclaracoes(db, declaracaoId, declaracao.anoCalendario),
+  })
+  return {
+    declaracao: { id: declaracao.id, anoCalendario: declaracao.anoCalendario, status: declaracao.status, titular: declaracao.titular.nome },
+    ...analise,
+  }
+}
+
+/** Lista do painel da família: cada declaração com o saldo previsto no modelo recomendado. */
+export function painelDaFamilia(db: BancoDeDados) {
+  return listarDeclaracoes(db).map((d) => {
+    const { calculo, alertas } = analisar(db, d.id)
+    return {
+      ...d,
+      recomendado: calculo.recomendado,
+      saldo: calculo[calculo.recomendado].saldo,
+      bloqueantes: alertas.filter((a) => a.nivel === 'bloqueante').length,
+    }
+  })
+}
+```
+
+**Passo 4: Rodar e ver passar**
+
+Rode: `npx vitest run tests/server/analise.test.ts`
+Esperado: PASS, 2 testes.
+
+**Passo 5: Commit**
+
+```bash
+git add server/repositorio/analise.ts tests/server/analise.test.ts
+git commit -m "feat(db): análise da declaração e painel da família"
+```
+
+### Tarefa 16: Backup
+
+O backup usa `VACUUM INTO`, que gera uma cópia consistente mesmo com o app aberto.
+
+**Arquivos:**
+- Criar: `server/repositorio/backup.ts`
+- Teste: `tests/server/backup.test.ts`
+
+**Passo 1: Escrever o teste**
+
+```ts
+import Database from 'better-sqlite3'
+import { describe, expect, it } from 'vitest'
+import { criarBanco } from '../../server/db/cliente'
+import { exportarBackup } from '../../server/repositorio/backup'
+import { criarPessoa } from '../../server/repositorio/pessoas'
+import { CPF_TITULAR } from '../fiscal/fixtures'
+
+describe('backup', () => {
+  it('exporta um arquivo SQLite com os dados', () => {
+    const db = criarBanco(':memory:')
+    criarPessoa(db, { nome: 'Ana', cpf: CPF_TITULAR, dataNascimento: '1985-03-10' })
+
+    const copia = new Database(exportarBackup(db))
+    expect(copia.prepare('select nome from pessoas').get()).toEqual({ nome: 'Ana' })
+  })
+})
+```
+
+**Passo 2: Rodar e ver falhar**
+
+Rode: `npx vitest run tests/server/backup.test.ts`
+Esperado: FAIL, porque `server/repositorio/backup.ts` não existe.
+
+**Passo 3: Implementar**
+
+```ts
+import { readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { BancoDeDados } from '../db/cliente'
+
+/** Gera uma cópia consistente do banco, mesmo com o app aberto, e devolve os bytes. */
+export function exportarBackup(db: BancoDeDados): Buffer {
+  const destino = join(tmpdir(), `conta-aqui-backup-${process.pid}-${Date.now()}.sqlite`)
+  try {
+    db.$client.prepare('VACUUM INTO ?').run(destino)
+    return readFileSync(destino)
+  } finally {
+    rmSync(destino, { force: true })
+  }
+}
+```
+
+**Passo 4: Rodar a suíte inteira**
+
+Rode: `npm test`
+Esperado: PASS, 59 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 60 testes em 14 arquivos.
+
+**Passo 5: Commit**
+
+```bash
+git add server/repositorio/backup.ts tests/server/backup.test.ts
+git commit -m "feat(db): backup do banco"
+```
+
+### Tarefa 17: Rotas da API
+
+As rotas são finas: leem o pedido, chamam o repositório e devolvem o resultado. O utilitário `rota` converte `ErroNegocio` em resposta HTTP. A mensagem vai no campo `message`, porque o campo `statusMessage` perde os acentos.
+
+Arquivos em `server/utils` são importados automaticamente pelo Nuxt nas rotas, por isso as rotas usam `rota`, `useBanco`, `parametroId` e `lerCorpo` sem import.
+
+**Arquivos:**
+- Criar: `server/utils/banco.ts`, `server/utils/rota.ts`
+- Criar: as 14 rotas listadas no Passo 3
+
+**Passo 1: Utilitário do banco**
+
+`server/utils/banco.ts`:
+
+```ts
+import { criarBanco, type BancoDeDados } from '../db/cliente'
+
+let banco: BancoDeDados | undefined
+
+/** Banco único do servidor. O arquivo pode ser trocado pela variável CONTA_AQUI_DB (usada no teste ponta a ponta). */
+export function useBanco(): BancoDeDados {
+  banco ??= criarBanco(process.env.CONTA_AQUI_DB ?? 'data/conta-aqui.sqlite')
+  return banco
+}
+```
+
+**Passo 2: Utilitário das rotas**
+
+`server/utils/rota.ts`:
+
+```ts
+import type { H3Event } from 'h3'
+import { z } from 'zod'
+import { ErroNegocio } from '../repositorio/erros'
+
+/** defineEventHandler que converte ErroNegocio na resposta HTTP certa. A mensagem vai em `message`, que preserva acentos. */
+export function rota<T>(manipulador: (event: H3Event) => T | Promise<T>) {
+  return defineEventHandler(async (event) => {
+    try {
+      return await manipulador(event)
+    } catch (erro) {
+      if (erro instanceof ErroNegocio) throw createError({ statusCode: erro.status, message: erro.message })
+      throw erro
+    }
+  })
+}
+
+export function parametroId(event: H3Event, nome: 'id' | 'itemId' = 'id'): number {
+  const id = Number(getRouterParam(event, nome))
+  if (!Number.isInteger(id) || id <= 0) throw new ErroNegocio(400, `Parâmetro ${nome} inválido.`)
+  return id
+}
+
+export async function lerCorpo<T>(event: H3Event, esquema: z.ZodType<T>): Promise<T> {
+  const resultado = esquema.safeParse(await readBody(event))
+  if (!resultado.success) throw new ErroNegocio(400, z.prettifyError(resultado.error))
+  return resultado.data
+}
+```
+
+**Passo 3: Criar as rotas**
+
+`server/api/pessoas.get.ts`:
+
+```ts
+import { listarPessoas } from '../repositorio/pessoas'
+
+export default rota(() => listarPessoas(useBanco()))
+```
+
+`server/api/pessoas.post.ts`:
+
+```ts
+import { criarPessoa, esquemaNovaPessoa } from '../repositorio/pessoas'
+
+export default rota(async (event) => criarPessoa(useBanco(), await lerCorpo(event, esquemaNovaPessoa)))
+```
+
+`server/api/declaracoes/index.get.ts`:
+
+```ts
+import { painelDaFamilia } from '../../repositorio/analise'
+
+export default rota(() => painelDaFamilia(useBanco()))
+```
+
+`server/api/declaracoes/index.post.ts`:
+
+```ts
+import { criarDeclaracao, esquemaNovaDeclaracao } from '../../repositorio/declaracoes'
+
+export default rota(async (event) => criarDeclaracao(useBanco(), await lerCorpo(event, esquemaNovaDeclaracao)))
+```
+
+`server/api/declaracoes/[id]/index.get.ts`:
+
+```ts
+import { obterDeclaracao } from '../../../repositorio/declaracoes'
+
+export default rota((event) => obterDeclaracao(useBanco(), parametroId(event)))
+```
+
+`server/api/declaracoes/[id]/index.patch.ts`:
+
+```ts
+import { atualizarStatus, esquemaStatus } from '../../../repositorio/declaracoes'
+
+export default rota(async (event) => atualizarStatus(useBanco(), parametroId(event), await lerCorpo(event, esquemaStatus)))
+```
+
+`server/api/declaracoes/[id]/analise.get.ts`:
+
+```ts
+import { analisar } from '../../../repositorio/analise'
+
+export default rota((event) => analisar(useBanco(), parametroId(event)))
+```
+
+`server/api/declaracoes/[id]/dependentes.post.ts`:
+
+```ts
+import { adicionarDependente, esquemaNovoDependente } from '../../../repositorio/declaracoes'
+
+export default rota(async (event) =>
+  adicionarDependente(useBanco(), parametroId(event), await lerCorpo(event, esquemaNovoDependente)),
+)
+```
+
+`server/api/declaracoes/[id]/dependentes/[itemId].delete.ts`:
+
+```ts
+import { removerDependente } from '../../../../repositorio/declaracoes'
+
+export default rota((event) => {
+  removerDependente(useBanco(), parametroId(event), parametroId(event, 'itemId'))
+  return { ok: true }
+})
+```
+
+`server/api/declaracoes/[id]/lancamentos.post.ts`:
+
+```ts
+import { adicionarLancamento } from '../../../repositorio/declaracoes'
+
+// A validação do corpo acontece dentro de adicionarLancamento, com o esquema do motor fiscal.
+export default rota(async (event) => adicionarLancamento(useBanco(), parametroId(event), await readBody(event)))
+```
+
+`server/api/declaracoes/[id]/lancamentos/[itemId].delete.ts`:
+
+```ts
+import { removerLancamento } from '../../../../repositorio/declaracoes'
+
+export default rota((event) => {
+  removerLancamento(useBanco(), parametroId(event), parametroId(event, 'itemId'))
+  return { ok: true }
+})
+```
+
+`server/api/declaracoes/[id]/bens.post.ts`:
+
+```ts
+import { adicionarBem, esquemaBem } from '../../../repositorio/declaracoes'
+
+export default rota(async (event) => adicionarBem(useBanco(), parametroId(event), await lerCorpo(event, esquemaBem)))
+```
+
+`server/api/declaracoes/[id]/bens/[itemId].put.ts`:
+
+```ts
+import { atualizarBem, esquemaBem } from '../../../../repositorio/declaracoes'
+
+export default rota(async (event) =>
+  atualizarBem(useBanco(), parametroId(event), parametroId(event, 'itemId'), await lerCorpo(event, esquemaBem)),
+)
+```
+
+`server/api/declaracoes/[id]/bens/[itemId].delete.ts`:
+
+```ts
+import { removerBem } from '../../../../repositorio/declaracoes'
+
+export default rota((event) => {
+  removerBem(useBanco(), parametroId(event), parametroId(event, 'itemId'))
+  return { ok: true }
+})
+```
+
+`server/api/backup.get.ts`:
+
+```ts
+import { exportarBackup } from '../repositorio/backup'
+
+export default rota((event) => {
+  const data = new Date().toISOString().slice(0, 10)
+  setResponseHeaders(event, {
+    'content-type': 'application/vnd.sqlite3',
+    'content-disposition': `attachment; filename="conta-aqui-${data}.sqlite"`,
+  })
+  return exportarBackup(useBanco())
+})
+```
+
+**Passo 4: Testar a API com o servidor rodando**
+
+Num terminal, rode `npm run dev`. Em outro terminal, rode:
+
+```bash
+curl -s -X POST http://127.0.0.1:3000/api/pessoas -H 'content-type: application/json' \
+  -d '{"nome":"Ana","cpf":"52998224725","dataNascimento":"1985-03-10"}'
+curl -s -X POST http://127.0.0.1:3000/api/pessoas -H 'content-type: application/json' \
+  -d '{"nome":"Ana","cpf":"52998224725","dataNascimento":"1985-03-10"}'
+```
+
+Esperado na primeira chamada: `{"id":1,"nome":"Ana","cpf":"52998224725","dataNascimento":"1985-03-10"}`.
+Esperado na segunda: um corpo com `"statusCode": 409` e `"message": "Já existe uma pessoa com o CPF 52998224725: Ana."`.
+
+Pare o servidor e apague o banco de teste com `rm -f data/conta-aqui.sqlite*`.
+
+**Passo 5: Commit**
+
+```bash
+git add server/utils server/api
+git commit -m "feat(api): rotas de pessoas, declarações, análise e backup"
+```
+
+---
+
+## Fase 3: Telas
+
+As telas importam o motor fiscal por `~~/shared/fiscal`, onde `~~` é a raiz do projeto. Toda escrita na API passa pela função `enviar`. O `$fetch` do Nuxt tenta inferir o tipo da rota a partir da URL e trava a checagem de tipos quando a URL é montada em tempo de execução.
+
+### Tarefa 18: Estrutura visual, utilitários e aviso legal
+
+**Arquivos:**
+- Criar: `app/assets/css/main.css`, `app/app.vue`, `app/utils/erros.ts`, `app/utils/api.ts`
+
+**Passo 1: Estilos**
+
+O tema escuro acompanha o sistema operacional.
+
+`app/assets/css/main.css`:
+
+```css
+:root {
+  --fundo: #f7f7f5;
+  --superficie: #ffffff;
+  --texto: #1d1d1b;
+  --suave: #5f5f5a;
+  --borda: #deded8;
+  --destaque: #1f6f5c;
+  --perigo: #b42318;
+  --atencao: #9a6700;
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fundo: #161615;
+    --superficie: #1f1f1d;
+    --texto: #ececea;
+    --suave: #a3a39d;
+    --borda: #3a3a36;
+    --destaque: #5cc2a6;
+    --perigo: #f97066;
+    --atencao: #f5b546;
+  }
+}
+
+body { margin: 0; background: var(--fundo); color: var(--texto); line-height: 1.5; }
+main { max-width: 960px; margin: 0 auto; padding: 16px; }
+header.topo { border-bottom: 1px solid var(--borda); background: var(--superficie); }
+header.topo nav { max-width: 960px; margin: 0 auto; padding: 12px 16px; display: flex; gap: 16px; align-items: center; }
+header.topo a { color: var(--texto); text-decoration: none; font-weight: 600; }
+footer.aviso { max-width: 960px; margin: 32px auto; padding: 0 16px; color: var(--suave); font-size: 0.85rem; }
+section.cartao { background: var(--superficie); border: 1px solid var(--borda); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+h1, h2, h3 { line-height: 1.2; }
+h2 { font-size: 1.15rem; margin-top: 0; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--borda); vertical-align: top; }
+td.valor, th.valor { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+form.grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; align-items: end; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; }
+label small { color: var(--suave); }
+input, select, button { font: inherit; padding: 8px; border: 1px solid var(--borda); border-radius: 6px; background: var(--superficie); color: var(--texto); }
+button, a.botao { cursor: pointer; background: var(--destaque); color: #fff; border: 1px solid var(--destaque); border-radius: 6px; padding: 8px; text-decoration: none; }
+button.secundario { background: transparent; color: var(--texto); border-color: var(--borda); }
+.erro { color: var(--perigo); white-space: pre-line; }
+.alerta { padding: 8px 12px; border-left: 4px solid; margin: 8px 0; background: var(--fundo); }
+.alerta.bloqueante { border-color: var(--perigo); }
+.alerta.aviso { border-color: var(--atencao); }
+.recomendado { outline: 2px solid var(--destaque); }
+.suave { color: var(--suave); }
+dl.campos { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; margin: 8px 0 16px; }
+dl.campos dt { color: var(--suave); }
+dl.campos dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.linha { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+```
+
+**Passo 2: Layout com aviso legal fixo**
+
+`app/app.vue`:
+
+```vue
+<template>
+  <header class="topo">
+    <nav>
+      <NuxtLink to="/">Conta Aqui</NuxtLink>
+      <span class="suave">Imposto de Renda da família</span>
+    </nav>
+  </header>
+  <main>
+    <NuxtPage />
+  </main>
+  <footer class="aviso">
+    O Conta Aqui organiza e calcula, mas não substitui a conferência final no programa oficial da Receita Federal.
+    Guarde os comprovantes por 5 anos.
+  </footer>
+</template>
+```
+
+**Passo 3: Utilitários**
+
+`app/utils/erros.ts`:
+
+```ts
+/** Extrai a mensagem de erro enviada pela API (campo `message` do corpo da resposta). */
+export function mensagemDeErro(erro: unknown): string {
+  const corpo = (erro as { data?: { message?: string } })?.data
+  return corpo?.message ?? (erro instanceof Error ? erro.message : 'Erro inesperado.')
+}
+```
+
+`app/utils/api.ts`:
+
+```ts
+type Metodo = 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+
+/**
+ * Escrita na API. Contorna a inferência de tipos de rota do Nuxt, que estoura
+ * ("Excessive stack depth") quando a URL é montada em tempo de execução.
+ */
+export function enviar<T = unknown>(url: string, method: Metodo, body?: unknown): Promise<T> {
+  return ($fetch as (url: string, opcoes: object) => Promise<T>)(url, { method, body })
+}
+```
+
+**Passo 4: Conferir**
+
+Rode `npm run dev` e abra http://127.0.0.1:3000.
+Esperado: cabeçalho "Conta Aqui" e o aviso legal no rodapé.
+
+**Passo 5: Commit**
+
+```bash
+git add app
+git commit -m "feat(ui): layout, estilos e utilitários"
+```
+
+### Tarefa 19: Painel da família
+
+**Arquivos:**
+- Criar: `app/pages/index.vue`
+
+**Passo 1: Implementar**
+
+```vue
+<script setup lang="ts">
+import { anosSuportados, formatarDocumento, formatarReais } from '~~/shared/fiscal'
+import { STATUS_DECLARACAO } from '~~/shared/fiscal/rotulos'
+
+const { data: painel, refresh: atualizarPainel } = await useFetch('/api/declaracoes')
+const { data: pessoas, refresh: atualizarPessoas } = await useFetch('/api/pessoas')
+
+const novaPessoa = reactive({ nome: '', cpf: '', dataNascimento: '' })
+const novaDeclaracao = reactive({ pessoaId: 0, anoCalendario: anosSuportados.at(-1)! })
+const erroPessoa = ref('')
+const erroDeclaracao = ref('')
+
+async function cadastrarPessoa() {
+  erroPessoa.value = ''
+  try {
+    await enviar('/api/pessoas', 'POST', { ...novaPessoa, cpf: novaPessoa.cpf.replace(/\D/g, '') })
+    Object.assign(novaPessoa, { nome: '', cpf: '', dataNascimento: '' })
+    await atualizarPessoas()
+  } catch (erro) {
+    erroPessoa.value = mensagemDeErro(erro)
+  }
+}
+
+async function criarDeclaracao() {
+  erroDeclaracao.value = ''
+  try {
+    const criada = await enviar<{ id: number }>('/api/declaracoes', 'POST', novaDeclaracao)
+    await atualizarPainel()
+    await navigateTo(`/declaracoes/${criada.id}`)
+  } catch (erro) {
+    erroDeclaracao.value = mensagemDeErro(erro)
+  }
+}
+</script>
+
+<template>
+  <h1>Painel da família</h1>
+
+  <section class="cartao">
+    <h2>Declarações</h2>
+    <p v-if="!painel?.length" class="suave">Nenhuma declaração ainda. Cadastre as pessoas e crie a primeira abaixo.</p>
+    <table v-else>
+      <thead>
+        <tr><th>Titular</th><th>Ano-calendário</th><th>Status</th><th class="valor">Previsão</th><th>Pendências</th></tr>
+      </thead>
+      <tbody>
+        <tr v-for="d in painel" :key="d.id">
+          <td><NuxtLink :to="`/declaracoes/${d.id}`">{{ d.titular }}</NuxtLink></td>
+          <td>{{ d.anoCalendario }}</td>
+          <td>{{ STATUS_DECLARACAO[d.status] }}</td>
+          <td class="valor">
+            {{ d.saldo > 0 ? 'Pagar' : 'Restituir' }} {{ formatarReais(Math.abs(d.saldo)) }}
+          </td>
+          <td>{{ d.bloqueantes ? `${d.bloqueantes} bloqueante(s)` : 'Nenhuma' }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="cartao">
+    <h2>Nova declaração</h2>
+    <form class="grade" @submit.prevent="criarDeclaracao">
+      <label>Titular
+        <select v-model.number="novaDeclaracao.pessoaId" required>
+          <option :value="0" disabled>Escolha</option>
+          <option v-for="p in pessoas" :key="p.id" :value="p.id">{{ p.nome }}</option>
+        </select>
+      </label>
+      <label>Ano-calendário
+        <select v-model.number="novaDeclaracao.anoCalendario">
+          <option v-for="ano in anosSuportados" :key="ano" :value="ano">{{ ano }} (entrega em {{ ano + 1 }})</option>
+        </select>
+      </label>
+      <button type="submit">Criar declaração</button>
+    </form>
+    <p v-if="erroDeclaracao" class="erro">{{ erroDeclaracao }}</p>
+  </section>
+
+  <section class="cartao">
+    <h2>Pessoas da família</h2>
+    <p class="suave">Cadastre todos, inclusive quem vai ser dependente.</p>
+    <ul>
+      <li v-for="p in pessoas" :key="p.id">{{ p.nome }}, CPF {{ formatarDocumento(p.cpf) }}</li>
+    </ul>
+    <form class="grade" @submit.prevent="cadastrarPessoa">
+      <label>Nome <input v-model="novaPessoa.nome" required></label>
+      <label>CPF <input v-model="novaPessoa.cpf" inputmode="numeric" required></label>
+      <label>Data de nascimento <input v-model="novaPessoa.dataNascimento" type="date" required></label>
+      <button type="submit">Cadastrar pessoa</button>
+    </form>
+    <p v-if="erroPessoa" class="erro">{{ erroPessoa }}</p>
+  </section>
+
+  <section class="cartao">
+    <h2>Backup</h2>
+    <p>Baixe uma cópia do banco com todas as declarações. Guarde num lugar seguro: ela contém CPFs e rendimentos.</p>
+    <a href="/api/backup" download>Baixar backup</a>
+  </section>
+</template>
+```
+
+**Passo 2: Conferir os tipos**
+
+Rode: `npx nuxi typecheck`
+Esperado: termina sem erros.
+
+**Passo 3: Conferir no navegador**
+
+Com `npm run dev`, cadastre uma pessoa com CPF `529.982.247-25`. Depois tente o CPF `111.111.111-11`.
+Esperado: a primeira aparece na lista. A segunda mostra "CPF inválido" em vermelho.
+
+**Passo 4: Commit**
+
+```bash
+git add app/pages/index.vue
+git commit -m "feat(ui): painel da família"
+```
+
+### Tarefa 20: Página da declaração e formulário guiado
+
+O formulário é genérico: ele desenha os campos a partir da descrição em `shared/fiscal/formularios.ts`.
+
+**Arquivos:**
+- Criar: `app/components/FormularioLancamento.vue`, `app/pages/declaracoes/[id]/index.vue`
+
+**Passo 1: Formulário guiado**
+
+`app/components/FormularioLancamento.vue`:
+
+```vue
+<script setup lang="ts">
+import { montarLancamento, type Formulario } from '~~/shared/fiscal/formularios'
+
+const props = defineProps<{
+  declaracaoId: number
+  formulario: Formulario
+  pessoas: { cpf: string; nome: string }[]
+}>()
+const emit = defineEmits<{ salvo: [] }>()
+
+const valores = ref<Record<string, string>>({})
+const erro = ref('')
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
+
+function limpar() {
+  erro.value = ''
+  valores.value = Object.fromEntries(
+    props.formulario.campos.map((c) => {
+      if (c.tipo === 'opcao') return [c.caminho, c.opcoes![0]!.valor]
+      if (c.tipo === 'pessoa') return [c.caminho, props.pessoas[0]?.cpf ?? '']
+      if (c.tipo === 'mes') return [c.caminho, '1']
+      return [c.caminho, '']
+    }),
+  )
+}
+watch(() => props.formulario, limpar, { immediate: true })
+
+async function salvar() {
+  erro.value = ''
+  try {
+    await enviar(`/api/declaracoes/${props.declaracaoId}/lancamentos`, 'POST', montarLancamento(props.formulario, valores.value))
+    limpar()
+    emit('salvo')
+  } catch (e) {
+    erro.value = mensagemDeErro(e)
+  }
+}
+</script>
+
+<template>
+  <form class="grade" @submit.prevent="salvar">
+    <p class="suave" style="grid-column: 1 / -1">{{ formulario.descricao }}</p>
+    <label v-for="campo in formulario.campos" :key="campo.caminho">
+      {{ campo.rotulo }}
+      <select v-if="campo.tipo === 'opcao'" v-model="valores[campo.caminho]">
+        <option v-for="o in campo.opcoes" :key="o.valor" :value="o.valor">{{ o.rotulo }}</option>
+      </select>
+      <select v-else-if="campo.tipo === 'pessoa'" v-model="valores[campo.caminho]">
+        <option v-for="p in pessoas" :key="p.cpf" :value="p.cpf">{{ p.nome }}</option>
+      </select>
+      <select v-else-if="campo.tipo === 'mes'" v-model="valores[campo.caminho]">
+        <option v-for="(nome, i) in MESES" :key="nome" :value="String(i + 1)">{{ nome }}</option>
+      </select>
+      <input v-else-if="campo.tipo === 'data'" v-model="valores[campo.caminho]" type="date" required>
+      <input
+        v-else-if="campo.tipo === 'dinheiro' || campo.tipo === 'dinheiro_com_sinal'"
+        v-model="valores[campo.caminho]"
+        inputmode="decimal"
+        placeholder="0,00"
+      >
+      <input v-else-if="campo.tipo === 'documento'" v-model="valores[campo.caminho]" inputmode="numeric" required>
+      <input v-else v-model="valores[campo.caminho]" required>
+      <small v-if="campo.dica">{{ campo.dica }}</small>
+    </label>
+    <button type="submit">Salvar lançamento</button>
+    <p v-if="erro" class="erro" style="grid-column: 1 / -1">{{ erro }}</p>
+  </form>
+</template>
+```
+
+**Passo 2: Página da declaração**
+
+`app/pages/declaracoes/[id]/index.vue`:
+
+```vue
+<script setup lang="ts">
+import type { DeclaracaoCompleta } from '~~/server/repositorio/declaracoes'
+import { formatarReais } from '~~/shared/fiscal'
+import { centavosParaTexto, formularios, resumirLancamento, textoParaCentavos } from '~~/shared/fiscal/formularios'
+import { PARENTESCO, STATUS_DECLARACAO } from '~~/shared/fiscal/rotulos'
+
+const id = Number(useRoute().params.id)
+const base = `/api/declaracoes/${id}`
+const { data: declaracao, refresh } = await useFetch<DeclaracaoCompleta>(base)
+const { data: pessoas } = await useFetch('/api/pessoas')
+const erro = ref('')
+
+async function chamar(acao: () => Promise<unknown>) {
+  erro.value = ''
+  try {
+    await acao()
+    await refresh()
+  } catch (e) {
+    erro.value = mensagemDeErro(e)
+  }
+}
+
+// Status
+const status = computed({
+  get: () => declaracao.value?.status ?? 'rascunho',
+  set: (novo) => chamar(() => enviar(base, 'PATCH', { status: novo })),
+})
+
+// Dependentes
+const novoDependente = reactive({ pessoaId: 0, parentesco: 'filho_ate_21' as keyof typeof PARENTESCO })
+const candidatos = computed(() => {
+  const ocupados = new Set([declaracao.value?.pessoaId, ...(declaracao.value?.dependentes.map((d) => d.pessoa.id) ?? [])])
+  return (pessoas.value ?? []).filter((p) => !ocupados.has(p.id))
+})
+const adicionarDependente = () =>
+  chamar(() => enviar(`${base}/dependentes`, 'POST', novoDependente))
+const removerDependente = (depId: number) =>
+  chamar(() => enviar(`${base}/dependentes/${depId}`, 'DELETE'))
+
+// Lançamentos
+const tipoNovo = ref(formularios[0]!.tipo)
+const formularioNovo = computed(() => formularios.find((f) => f.tipo === tipoNovo.value)!)
+const pessoasDaDeclaracao = computed(() =>
+  declaracao.value ? [declaracao.value.titular, ...declaracao.value.dependentes.map((d) => d.pessoa)] : [],
+)
+const removerLancamento = (lancId: number) =>
+  chamar(() => enviar(`${base}/lancamentos/${lancId}`, 'DELETE'))
+
+// Bens
+const novoBem = reactive({ grupo: '', codigo: '', descricao: '', saldoAnterior: '', saldoAtual: '' })
+const saldosEditados = reactive<Record<number, string>>({})
+const corpoBem = (b: typeof novoBem) => ({
+  ...b,
+  saldoAnterior: textoParaCentavos(b.saldoAnterior),
+  saldoAtual: textoParaCentavos(b.saldoAtual),
+})
+const adicionarBem = () =>
+  chamar(async () => {
+    await enviar(`${base}/bens`, 'POST', corpoBem(novoBem))
+    Object.assign(novoBem, { grupo: '', codigo: '', descricao: '', saldoAnterior: '', saldoAtual: '' })
+  })
+function salvarSaldo(bem: DeclaracaoCompleta['bens'][number]) {
+  const saldoAtual = textoParaCentavos(saldosEditados[bem.id] ?? centavosParaTexto(bem.saldoAtual))
+  return chamar(() => enviar(`${base}/bens/${bem.id}`, 'PUT', { ...bem, saldoAtual }))
+}
+const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}`, 'DELETE'))
+</script>
+
+<template>
+  <template v-if="declaracao">
+    <div class="linha">
+      <h1>{{ declaracao.titular.nome }}, ano-calendário {{ declaracao.anoCalendario }}</h1>
+    </div>
+    <div class="linha">
+      <label>Status
+        <select v-model="status">
+          <option v-for="(rotulo, valor) in STATUS_DECLARACAO" :key="valor" :value="valor">{{ rotulo }}</option>
+        </select>
+      </label>
+      <NuxtLink class="botao" :to="`/declaracoes/${id}/resultado`">Ver resultado e roteiro</NuxtLink>
+    </div>
+    <p v-if="erro" class="erro">{{ erro }}</p>
+
+    <section class="cartao">
+      <h2>Dependentes</h2>
+      <table v-if="declaracao.dependentes.length">
+        <tbody>
+          <tr v-for="d in declaracao.dependentes" :key="d.id">
+            <td>{{ d.pessoa.nome }}</td>
+            <td>{{ PARENTESCO[d.parentesco] }}</td>
+            <td class="valor"><button class="secundario" @click="removerDependente(d.id)">Remover</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <form v-if="candidatos.length" class="grade" @submit.prevent="adicionarDependente">
+        <label>Pessoa
+          <select v-model.number="novoDependente.pessoaId" required>
+            <option :value="0" disabled>Escolha</option>
+            <option v-for="p in candidatos" :key="p.id" :value="p.id">{{ p.nome }}</option>
+          </select>
+        </label>
+        <label>Tipo de dependência
+          <select v-model="novoDependente.parentesco">
+            <option v-for="(rotulo, valor) in PARENTESCO" :key="valor" :value="valor">{{ rotulo }}</option>
+          </select>
+        </label>
+        <button type="submit">Adicionar dependente</button>
+      </form>
+    </section>
+
+    <section class="cartao">
+      <h2>Lançamentos</h2>
+      <table v-if="declaracao.lancamentos.length">
+        <tbody>
+          <tr v-for="l in declaracao.lancamentos" :key="l.id">
+            <td>
+              {{ resumirLancamento(l.dados).titulo }}<br>
+              <span class="suave">{{ resumirLancamento(l.dados).detalhe }}</span>
+            </td>
+            <td class="valor">{{ formatarReais(resumirLancamento(l.dados).valor) }}</td>
+            <td class="valor"><button class="secundario" @click="removerLancamento(l.id)">Remover</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>Novo lançamento</h3>
+      <label>Documento
+        <select v-model="tipoNovo">
+          <option v-for="f in formularios" :key="f.tipo" :value="f.tipo">{{ f.titulo }}</option>
+        </select>
+      </label>
+      <FormularioLancamento
+        :declaracao-id="id"
+        :formulario="formularioNovo"
+        :pessoas="pessoasDaDeclaracao"
+        @salvo="refresh"
+      />
+    </section>
+
+    <section class="cartao">
+      <h2>Bens e direitos</h2>
+      <table v-if="declaracao.bens.length">
+        <thead>
+          <tr>
+            <th>Bem</th>
+            <th class="valor">31/12/{{ declaracao.anoCalendario - 1 }}</th>
+            <th class="valor">31/12/{{ declaracao.anoCalendario }}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="b in declaracao.bens" :key="b.id">
+            <td>{{ b.descricao }}<br><span class="suave">Grupo {{ b.grupo }}, código {{ b.codigo }}</span></td>
+            <td class="valor">{{ formatarReais(b.saldoAnterior) }}</td>
+            <td class="valor">
+              <input
+                :value="saldosEditados[b.id] ?? centavosParaTexto(b.saldoAtual)"
+                inputmode="decimal"
+                size="10"
+                @input="saldosEditados[b.id] = ($event.target as HTMLInputElement).value"
+              >
+            </td>
+            <td class="valor linha">
+              <button class="secundario" @click="salvarSaldo(b)">Salvar</button>
+              <button class="secundario" @click="removerBem(b.id)">Remover</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <form class="grade" @submit.prevent="adicionarBem">
+        <label>Grupo <input v-model="novoBem.grupo" inputmode="numeric" maxlength="2" required><small>Ex.: 01 imóveis</small></label>
+        <label>Código <input v-model="novoBem.codigo" inputmode="numeric" maxlength="2" required><small>Veja a tabela do programa</small></label>
+        <label>Descrição <input v-model="novoBem.descricao" required></label>
+        <label>Saldo em 31/12/{{ declaracao.anoCalendario - 1 }} <input v-model="novoBem.saldoAnterior" inputmode="decimal" placeholder="0,00"></label>
+        <label>Saldo em 31/12/{{ declaracao.anoCalendario }} <input v-model="novoBem.saldoAtual" inputmode="decimal" placeholder="0,00"></label>
+        <button type="submit">Adicionar bem</button>
+      </form>
+    </section>
+  </template>
+</template>
+```
+
+**Passo 3: Conferir os tipos**
+
+Rode: `npx nuxi typecheck`
+Esperado: termina sem erros.
+
+**Passo 4: Conferir no navegador**
+
+Crie uma declaração de 2025, adicione um dependente, lance um informe de rendimentos e cadastre um bem. Mude o saldo atual do bem e salve.
+Esperado: cada item aparece na lista correspondente. Um CNPJ inválido mostra a mensagem do Zod em vermelho.
+
+**Passo 5: Commit**
+
+```bash
+git add app/components app/pages/declaracoes
+git commit -m "feat(ui): página da declaração com formulários guiados"
+```
+
+### Tarefa 21: Resultado e roteiro
+
+**Arquivos:**
+- Criar: `app/pages/declaracoes/[id]/resultado.vue`
+
+**Passo 1: Implementar**
+
+```vue
+<script setup lang="ts">
+import { formatarReais } from '~~/shared/fiscal'
+
+const id = Number(useRoute().params.id)
+const { data: analise } = await useFetch(`/api/declaracoes/${id}/analise`)
+
+const linhas = [
+  { rotulo: 'Base de cálculo', campo: 'baseCalculo' },
+  { rotulo: 'Imposto pela tabela', campo: 'impostoTabela' },
+  { rotulo: 'Redução (Lei 15.270/2025)', campo: 'reducao' },
+  { rotulo: 'Imposto devido', campo: 'impostoDevido' },
+] as const
+
+const deducoes = [
+  { rotulo: 'Previdência oficial', campo: 'previdenciaOficial' },
+  { rotulo: 'Previdência privada (PGBL)', campo: 'previdenciaPrivada' },
+  { rotulo: 'Dependentes', campo: 'dependentes' },
+  { rotulo: 'Educação', campo: 'educacao' },
+  { rotulo: 'Saúde', campo: 'saude' },
+  { rotulo: 'Pensão alimentícia', campo: 'pensaoAlimenticia' },
+  { rotulo: 'Total', campo: 'total' },
+] as const
+
+const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${formatarReais(Math.abs(valor))}`
+</script>
+
+<template>
+  <template v-if="analise">
+    <NuxtLink :to="`/declaracoes/${id}`">Voltar para a declaração</NuxtLink>
+    <h1>Resultado: {{ analise.declaracao.titular }}, {{ analise.declaracao.anoCalendario }}</h1>
+
+    <section class="cartao">
+      <h2>Alertas</h2>
+      <p v-if="!analise.alertas.length" class="suave">Nenhum alerta.</p>
+      <div v-for="a in analise.alertas" :key="a.codigo + a.mensagem" class="alerta" :class="a.nivel">
+        <strong>{{ a.nivel === 'bloqueante' ? 'Corrija antes de entregar' : 'Atenção' }}:</strong> {{ a.mensagem }}
+      </div>
+    </section>
+
+    <section class="cartao">
+      <h2>Comparação dos modelos</h2>
+      <p>
+        O modelo <strong>{{ analise.calculo.recomendado }}</strong> é o melhor para esta declaração
+        e economiza {{ formatarReais(analise.calculo.economia) }}.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th />
+            <th class="valor" :class="{ recomendado: analise.calculo.recomendado === 'completo' }">Completo</th>
+            <th class="valor" :class="{ recomendado: analise.calculo.recomendado === 'simplificado' }">Simplificado</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Rendimentos tributáveis</td>
+            <td class="valor">{{ formatarReais(analise.calculo.totais.tributaveis) }}</td>
+            <td class="valor">{{ formatarReais(analise.calculo.totais.tributaveis) }}</td>
+          </tr>
+          <tr>
+            <td>Deduções ou desconto</td>
+            <td class="valor">{{ formatarReais(analise.calculo.deducoes.total) }}</td>
+            <td class="valor">{{ formatarReais(analise.calculo.simplificado.desconto) }}</td>
+          </tr>
+          <tr v-for="l in linhas" :key="l.campo">
+            <td>{{ l.rotulo }}</td>
+            <td class="valor">{{ formatarReais(analise.calculo.completo[l.campo]) }}</td>
+            <td class="valor">{{ formatarReais(analise.calculo.simplificado[l.campo]) }}</td>
+          </tr>
+          <tr>
+            <td>Imposto já pago</td>
+            <td class="valor">{{ formatarReais(analise.calculo.totais.impostoPago) }}</td>
+            <td class="valor">{{ formatarReais(analise.calculo.totais.impostoPago) }}</td>
+          </tr>
+          <tr>
+            <td><strong>Resultado</strong></td>
+            <td class="valor"><strong>{{ saldo(analise.calculo.completo.saldo) }}</strong></td>
+            <td class="valor"><strong>{{ saldo(analise.calculo.simplificado.saldo) }}</strong></td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>Deduções do modelo completo</h3>
+      <dl class="campos">
+        <template v-for="d in deducoes" :key="d.campo">
+          <dt>{{ d.rotulo }}</dt>
+          <dd>{{ formatarReais(analise.calculo.deducoes[d.campo]) }}</dd>
+        </template>
+      </dl>
+    </section>
+
+    <section class="cartao">
+      <h2>Roteiro de preenchimento</h2>
+      <p class="suave">Siga as fichas na ordem em que aparecem no programa da Receita.</p>
+      <article v-for="ficha in analise.roteiro" :key="ficha.ficha">
+        <h3>{{ ficha.ficha }}</h3>
+        <p v-if="ficha.instrucao" class="suave">{{ ficha.instrucao }}</p>
+        <div v-for="item in ficha.itens" :key="item.titulo">
+          <strong>{{ item.titulo }}</strong>
+          <dl class="campos">
+            <template v-for="c in item.campos" :key="c.rotulo">
+              <dt>{{ c.rotulo }}</dt>
+              <dd>{{ c.valor }}</dd>
+            </template>
+          </dl>
+        </div>
+      </article>
+    </section>
+  </template>
+</template>
+```
+
+**Passo 2: Conferir**
+
+Rode `npx nuxi typecheck` e depois abra o resultado da declaração criada na tarefa anterior.
+Esperado: nenhum erro de tipos. A página mostra os alertas, a comparação com o modelo recomendado destacado e o roteiro por ficha. Como as regras ainda estão pendentes de conferência, aparece o aviso correspondente.
+
+**Passo 3: Commit**
+
+```bash
+git add "app/pages/declaracoes/[id]/resultado.vue"
+git commit -m "feat(ui): resultado com comparação, alertas e roteiro"
+```
+
+### Tarefa 22: Teste de ponta a ponta
+
+O teste sobe o app com um banco separado, apagado a cada execução. Ele espera o Vue assumir a página antes de digitar, senão o que foi digitado se perde.
+
+**Arquivos:**
+- Criar: `playwright.config.ts`, `tests/e2e/declaracao.spec.ts`
+
+**Passo 1: Configurar o Playwright**
+
+`playwright.config.ts`:
+
+```ts
+import { defineConfig } from '@playwright/test'
+
+export default defineConfig({
+  testDir: 'tests/e2e',
+  use: { baseURL: 'http://127.0.0.1:3100' },
+  webServer: {
+    // Banco separado e zerado a cada execução, para não tocar nos dados reais da família.
+    command: 'rm -f data/e2e.sqlite* && nuxt dev --host 127.0.0.1 --port 3100',
+    url: 'http://127.0.0.1:3100',
+    env: { CONTA_AQUI_DB: 'data/e2e.sqlite' },
+    reuseExistingServer: false,
+    timeout: 120_000,
+  },
+})
+```
+
+**Passo 2: Escrever o teste**
+
+O nome termina em `.spec.ts` para o Vitest não pegar este arquivo.
+
+`tests/e2e/declaracao.spec.ts`:
+
+```ts
+import { expect, test, type Page } from '@playwright/test'
+
+// Só interaja depois que o Vue assumir a página, senão o que foi digitado se perde.
+async function abrir(page: Page, caminho: string) {
+  await page.goto(caminho)
+  await page.waitForFunction(() => (window as any).useNuxtApp?.().isHydrating === false)
+}
+
+test('cadastra a titular, lança o informe e vê a restituição', async ({ page }) => {
+  await abrir(page, '/')
+
+  await page.getByLabel('Nome').fill('Ana Teste')
+  await page.getByLabel('CPF').fill('529.982.247-25')
+  await page.getByLabel('Data de nascimento').fill('1985-03-10')
+  await page.getByRole('button', { name: 'Cadastrar pessoa' }).click()
+  await expect(page.getByText('Ana Teste, CPF 529.982.247-25')).toBeVisible()
+
+  await page.getByLabel('Titular').selectOption({ label: 'Ana Teste' })
+  await page.getByLabel('Ano-calendário').selectOption('2025')
+  await page.getByRole('button', { name: 'Criar declaração' }).click()
+  await expect(page.getByRole('heading', { name: 'Ana Teste, ano-calendário 2025' })).toBeVisible()
+
+  await page.getByLabel('Fonte pagadora', { exact: true }).fill('Empresa Exemplo Ltda')
+  await page.getByLabel('CNPJ ou CPF (fonte pagadora)').fill('11222333000181')
+  await page.getByLabel('Total dos rendimentos').fill('100.000,00')
+  await page.getByLabel('Contribuição previdenciária oficial').fill('9.000,00')
+  await page.getByLabel('Imposto retido na fonte').fill('15.000,00')
+  await page.getByRole('button', { name: 'Salvar lançamento' }).click()
+  await expect(page.getByText('Empresa Exemplo Ltda')).toBeVisible()
+
+  await page.getByRole('link', { name: 'Ver resultado e roteiro' }).click()
+  await expect(page.getByRole('heading', { name: 'Comparação dos modelos' })).toBeVisible()
+  await expect(page.getByText('Rendimentos Tributáveis Recebidos de Pessoa Jurídica')).toBeVisible()
+  await expect(page.getByText(/A restituir R\$/).first()).toBeVisible()
+})
+
+test('mostra a mensagem da API quando o CPF é inválido', async ({ page }) => {
+  await abrir(page, '/')
+  await page.getByLabel('Nome').fill('Pessoa Errada')
+  await page.getByLabel('CPF').fill('111.111.111-11')
+  await page.getByLabel('Data de nascimento').fill('1990-01-01')
+  await page.getByRole('button', { name: 'Cadastrar pessoa' }).click()
+  await expect(page.getByText('CPF inválido')).toBeVisible()
+})
+```
+
+**Passo 3: Instalar o navegador e rodar**
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+Esperado: `2 passed`.
+
+**Passo 4: Commit**
+
+```bash
+git add playwright.config.ts tests/e2e
+git commit -m "test(e2e): fluxo de cadastro até o resultado"
+```
+
+### Tarefa 23: README e verificação final
+
+**Arquivos:**
+- Criar: `README.md`
+
+**Passo 1: Escrever o README**
+
+````markdown
+# Conta Aqui
+
+App local que ajuda a família a preparar a declaração do Imposto de Renda Pessoa Física. Ele organiza informes e recibos, calcula o imposto nos modelos completo e simplificado, aponta riscos de malha fina e gera um roteiro do que digitar em cada ficha do programa da Receita.
+
+O app não envia nada à Receita. A entrega continua sendo feita no programa oficial ou no site "Meu Imposto de Renda".
+
+## Como rodar
+
+Requer Node.js 26 (versão usada no desenvolvimento).
+
+```bash
+npm install
+npm run dev
+```
+
+Abra http://127.0.0.1:3000. O servidor só escuta no próprio computador.
+
+## Onde ficam os dados
+
+Tudo fica em `data/conta-aqui.sqlite`. Essa pasta está fora do Git porque contém CPFs e rendimentos.
+
+- **Backup:** use o link "Baixar backup" no painel. Ele gera uma cópia com a data no nome.
+- **Restaurar:** pare o app, copie o arquivo de backup para `data/conta-aqui.sqlite` e inicie de novo.
+
+## Atualizar as regras de um ano novo
+
+1. Copie o arquivo do ano mais recente em `shared/fiscal/regras/` para o novo ano.
+2. Atualize os valores com as regras publicadas pela Receita e liste as fontes no campo `fontes`.
+3. Registre o novo arquivo em `shared/fiscal/regras/index.ts`.
+4. Rode `npm test`. O teste de continuidade da tabela pega erros de digitação.
+5. Só depois de conferir tudo, mude `pendenteVerificacao` para `false`.
+
+## Testes
+
+```bash
+npm test            # motor fiscal e banco
+npx nuxi typecheck  # tipos
+npm run test:e2e    # navegador, com banco separado em data/e2e.sqlite
+```
+````
+
+**Passo 2: Rodar todas as verificações**
+
+```bash
+npm test
+npx nuxi typecheck
+npm run test:e2e
+npm run build
+```
+
+Esperado:
+
+| Verificação | Resultado |
+|---|---|
+| Testes unitários | 59 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Tipos | nenhum erro |
+| Ponta a ponta | 2 passando |
+| Build | `Build complete!` |
+
+**Passo 3: Commit**
+
+```bash
+git add README.md
+git commit -m "docs: README com uso, backup e atualização anual das regras"
+```
+
+---
+
+## Depois da primeira versão
+
+Fora deste plano, na ordem sugerida pelo design:
+
+1. Leitura de PDF dos informes por IA, com revisão humana antes de gravar.
+2. Acompanhamento mensal: carnê-leão, DARF de renda variável e alertas de prazo.
+3. Reaproveitar fontes pagadoras e prestadores entre anos.

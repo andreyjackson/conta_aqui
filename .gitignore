@@ -1,0 +1,8 @@
+node_modules
+.nuxt
+.output
+.data
+data/
+test-results/
+playwright-report/
+.DS_Store
