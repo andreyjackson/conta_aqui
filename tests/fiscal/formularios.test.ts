@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  camposInvalidos,
   centavosParaTexto,
   formularios,
   montarLancamento,
@@ -80,5 +81,55 @@ describe('documento digitado no formulário', () => {
     })
     expect(objeto).toMatchObject({ fonte: { documento: '12ABC34501DE35' } })
     expect(lancamento.safeParse(objeto).success).toBe(true)
+  })
+})
+
+describe('valores digitados no formato brasileiro', () => {
+  it.each([
+    ['1.234,56', 123456],
+    ['1234,56', 123456],
+    ['5.000', 500000],
+    ['1.234', 123400],
+    ['12.345', 1234500],
+    ['1.234.567', 123456700],
+    ['R$ 1.234,56', 123456],
+    ['1 234,56', 123456],
+    ['1234.56', 123456],
+    ['1.5', 150],
+    ['-50,00', -5000],
+    ['', 0],
+  ])('"%s" vira %i centavos', (texto, esperado) => {
+    expect(textoParaCentavos(texto)).toBe(esperado)
+  })
+
+  it.each(['1,2,3', '1e3', '0x10', '10,005', '1.234,5.6', 'abc'])('recusa "%s" em vez de adivinhar', (texto) => {
+    expect(textoParaCentavos(texto)).toBeNaN()
+  })
+
+  it('aponta os campos de dinheiro com valor inválido pelo rótulo', () => {
+    const formulario = obterFormulario('ganho_capital')
+    expect(camposInvalidos(formulario, { valorAlienacao: '80.000', custoAquisicao: '1,2,3', impostoPago: '' })).toEqual([
+      'Quanto você pagou pelo bem',
+    ])
+  })
+})
+
+describe('todos os formulários', () => {
+  const exemplo: Record<string, string> = {
+    dinheiro: '100,00',
+    dinheiro_com_sinal: '-50,00',
+    texto: 'Exemplo',
+    documento: CNPJ_EMPRESA,
+    pessoa: CPF_TITULAR,
+    sim_nao: 'nao',
+    mes: '3',
+    data: '2025-05-10',
+  }
+
+  it.each(formularios.map((f) => [f.tipo, f] as const))('%s gera um lançamento válido', (_, formulario) => {
+    const valores = Object.fromEntries(
+      formulario.campos.map((c) => [c.caminho, c.tipo === 'opcao' ? c.opcoes![0]!.valor : exemplo[c.tipo]!]),
+    )
+    expect(lancamento.safeParse(montarLancamento(formulario, valores)).success).toBe(true)
   })
 })
