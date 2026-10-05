@@ -10,9 +10,17 @@ export function criarBanco(arquivo: string) {
   if (arquivo !== ':memory:') mkdirSync(dirname(arquivo), { recursive: true })
   const sqlite = new Database(arquivo)
   sqlite.pragma('journal_mode = WAL')
-  sqlite.pragma('foreign_keys = ON')
+  // As migrações rodam com chaves estrangeiras desligadas. O migrator usa uma transação, onde
+  // PRAGMA foreign_keys não tem efeito, e recriar `declaracoes` apagaria em cascata dependentes,
+  // lançamentos e bens. Depois conferimos a integridade e religamos.
+  sqlite.pragma('foreign_keys = OFF')
   const db = drizzle(sqlite, { schema })
   migrate(db, { migrationsFolder: resolve('server/db/migracoes') })
+  const violacoes = sqlite.pragma('foreign_key_check') as unknown[]
+  if (violacoes.length > 0) {
+    throw new Error(`A migração deixou chaves estrangeiras inválidas: ${JSON.stringify(violacoes)}`)
+  }
+  sqlite.pragma('foreign_keys = ON')
   return db
 }
 
