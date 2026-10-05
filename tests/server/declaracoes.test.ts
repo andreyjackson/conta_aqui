@@ -8,6 +8,8 @@ import {
   atualizarStatus,
   criarDeclaracao,
   obterDeclaracao,
+  removerBem,
+  removerDependente,
   removerLancamento,
 } from '../../server/repositorio/declaracoes'
 import { reais } from '../../shared/fiscal/dinheiro'
@@ -69,5 +71,48 @@ describe('declarações', () => {
     expect(obterDeclaracao(db, d2026.id).bens).toMatchObject([
       { descricao: 'Apartamento', saldoAnterior: reais(250000), saldoAtual: reais(250000) },
     ])
+  })
+
+  it('responde 404 para pessoa inexistente, em vez de erro do banco', () => {
+    const { ana } = familia(db)
+    esperarErro(() => criarDeclaracao(db, { pessoaId: 999, anoCalendario: 2025 }), 404)
+    const d = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    esperarErro(() => adicionarDependente(db, d.id, { pessoaId: 999, parentesco: 'outro' }), 404)
+  })
+
+  it('avisa quando o dependente já está nesta mesma declaração', () => {
+    const { ana, bia } = familia(db)
+    const d = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    adicionarDependente(db, d.id, { pessoaId: bia.id, parentesco: 'filho_ate_21' })
+    expect(() => adicionarDependente(db, d.id, { pessoaId: bia.id, parentesco: 'filho_ate_21' })).toThrow(
+      'Essa pessoa já é dependente nesta declaração.',
+    )
+  })
+
+  it('só remove itens da própria declaração e responde 404 para o resto', () => {
+    const { ana, caio, bia } = familia(db)
+    const daAna = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    const doCaio = criarDeclaracao(db, { pessoaId: caio.id, anoCalendario: 2025 })
+    const bem = adicionarBem(db, daAna.id, { grupo: '06', codigo: '01', descricao: 'Conta', saldoAnterior: 0, saldoAtual: 0 })
+    const dep = adicionarDependente(db, daAna.id, { pessoaId: bia.id, parentesco: 'filho_ate_21' })
+    const lanc = adicionarLancamento(db, daAna.id, salario(1000))
+
+    esperarErro(() => removerBem(db, doCaio.id, bem.id), 404)
+    esperarErro(() => removerDependente(db, doCaio.id, dep.id), 404)
+    esperarErro(() => removerLancamento(db, doCaio.id, lanc.id), 404)
+    expect(obterDeclaracao(db, daAna.id)).toMatchObject({ bens: [{ id: bem.id }], dependentes: [{ id: dep.id }] })
+
+    removerBem(db, daAna.id, bem.id)
+    esperarErro(() => removerBem(db, daAna.id, bem.id), 404)
+  })
+
+  it('não deixa chaves extras moverem um bem para outra declaração', () => {
+    const { ana } = familia(db)
+    const d2025 = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2025 })
+    const d2026 = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: 2026 })
+    const bem = adicionarBem(db, d2025.id, { grupo: '06', codigo: '01', descricao: 'Conta', saldoAnterior: 0, saldoAtual: 0 })
+    const comChaveExtra = { ...bem, declaracaoId: d2026.id, saldoAtual: reais(10) }
+    atualizarBem(db, d2025.id, bem.id, comChaveExtra)
+    expect(obterDeclaracao(db, d2025.id).bens).toMatchObject([{ id: bem.id, saldoAtual: reais(10) }])
   })
 })

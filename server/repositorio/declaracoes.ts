@@ -27,6 +27,27 @@ export const esquemaBem = z.object({
   saldoAtual: centavos,
 })
 
+function exigirPessoa(db: BancoDeDados, id: number) {
+  const pessoa = db.select({ id: pessoas.id }).from(pessoas).where(eq(pessoas.id, id)).get()
+  if (!pessoa) throw new ErroNegocio(404, `Pessoa ${id} não encontrada.`)
+}
+
+function exigirDeclaracao(db: BancoDeDados, id: number) {
+  const declaracao = db.select().from(declaracoes).where(eq(declaracoes.id, id)).get()
+  if (!declaracao) throw new ErroNegocio(404, `Declaração ${id} não encontrada.`)
+  return declaracao
+}
+
+/** Exclusão de algo que não existe nesta declaração é erro, não sucesso silencioso. */
+function exigirRemocao(alteradas: number, mensagem: string) {
+  if (alteradas === 0) throw new ErroNegocio(404, mensagem)
+}
+
+/** Só os campos do bem. Evita que chaves extras, como `declaracaoId`, mudem o bem de declaração. */
+function camposDoBem({ grupo, codigo, descricao, saldoAnterior, saldoAtual }: z.infer<typeof esquemaBem>) {
+  return { grupo, codigo, descricao, saldoAnterior, saldoAtual }
+}
+
 export function listarDeclaracoes(db: BancoDeDados) {
   return db
     .select({
@@ -46,6 +67,7 @@ export function criarDeclaracao(db: BancoDeDados, dados: z.infer<typeof esquemaN
   if (!anosSuportados.includes(dados.anoCalendario)) {
     throw new ErroNegocio(400, `Ano-calendário sem regras: ${dados.anoCalendario}. Anos suportados: ${anosSuportados.join(', ')}.`)
   }
+  exigirPessoa(db, dados.pessoaId)
   const existente = db
     .select()
     .from(declaracoes)
@@ -54,8 +76,9 @@ export function criarDeclaracao(db: BancoDeDados, dados: z.infer<typeof esquemaN
   if (existente) throw new ErroNegocio(409, `Essa pessoa já tem declaração de ${dados.anoCalendario}.`)
 
   return db.transaction((tx) => {
-    const nova = tx.insert(declaracoes).values(dados).returning().get()
+    const nova = tx.insert(declaracoes).values({ pessoaId: dados.pessoaId, anoCalendario: dados.anoCalendario }).returning().get()
     // Bens da declaração anterior entram com o saldo atual dela como saldo anterior desta.
+    // É uma cópia feita na criação: mudar os bens do ano anterior depois não atualiza esta declaração.
     const anterior = tx
       .select()
       .from(declaracoes)
@@ -80,8 +103,7 @@ export function criarDeclaracao(db: BancoDeDados, dados: z.infer<typeof esquemaN
 }
 
 export function obterDeclaracao(db: BancoDeDados, id: number) {
-  const declaracao = db.select().from(declaracoes).where(eq(declaracoes.id, id)).get()
-  if (!declaracao) throw new ErroNegocio(404, `Declaração ${id} não encontrada.`)
+  const declaracao = exigirDeclaracao(db, id)
   const titular = db.select().from(pessoas).where(eq(pessoas.id, declaracao.pessoaId)).get()!
   const deps = db
     .select({ id: dependentes.id, parentesco: dependentes.parentesco, pessoa: pessoas })
@@ -101,12 +123,13 @@ export function obterDeclaracao(db: BancoDeDados, id: number) {
 export type DeclaracaoCompleta = ReturnType<typeof obterDeclaracao>
 
 export function atualizarStatus(db: BancoDeDados, id: number, dados: z.infer<typeof esquemaStatus>) {
-  obterDeclaracao(db, id)
-  return db.update(declaracoes).set(dados).where(eq(declaracoes.id, id)).returning().get()
+  exigirDeclaracao(db, id)
+  return db.update(declaracoes).set({ status: dados.status }).where(eq(declaracoes.id, id)).returning().get()
 }
 
 export function adicionarDependente(db: BancoDeDados, declaracaoId: number, dados: z.infer<typeof esquemaNovoDependente>) {
-  const declaracao = obterDeclaracao(db, declaracaoId)
+  const declaracao = exigirDeclaracao(db, declaracaoId)
+  exigirPessoa(db, dados.pessoaId)
   if (dados.pessoaId === declaracao.pessoaId) throw new ErroNegocio(400, 'O titular não pode ser dependente de si mesmo.')
   const jaDependente = db
     .select()
@@ -114,21 +137,30 @@ export function adicionarDependente(db: BancoDeDados, declaracaoId: number, dado
     .where(and(eq(dependentes.pessoaId, dados.pessoaId), eq(dependentes.anoCalendario, declaracao.anoCalendario)))
     .get()
   if (jaDependente) {
-    throw new ErroNegocio(409, `Essa pessoa já é dependente em outra declaração de ${declaracao.anoCalendario}.`)
+    throw new ErroNegocio(
+      409,
+      jaDependente.declaracaoId === declaracaoId
+        ? 'Essa pessoa já é dependente nesta declaração.'
+        : `Essa pessoa já é dependente em outra declaração de ${declaracao.anoCalendario}.`,
+    )
   }
   return db
     .insert(dependentes)
-    .values({ ...dados, declaracaoId, anoCalendario: declaracao.anoCalendario })
+    .values({ declaracaoId, pessoaId: dados.pessoaId, parentesco: dados.parentesco, anoCalendario: declaracao.anoCalendario })
     .returning()
     .get()
 }
 
 export function removerDependente(db: BancoDeDados, declaracaoId: number, dependenteId: number) {
-  db.delete(dependentes).where(and(eq(dependentes.id, dependenteId), eq(dependentes.declaracaoId, declaracaoId))).run()
+  const { changes } = db
+    .delete(dependentes)
+    .where(and(eq(dependentes.id, dependenteId), eq(dependentes.declaracaoId, declaracaoId)))
+    .run()
+  exigirRemocao(changes, `Dependente ${dependenteId} não encontrado nesta declaração.`)
 }
 
 export function adicionarLancamento(db: BancoDeDados, declaracaoId: number, dados: unknown) {
-  obterDeclaracao(db, declaracaoId)
+  exigirDeclaracao(db, declaracaoId)
   const resultado = esquemaLancamento.safeParse(dados)
   if (!resultado.success) throw new ErroNegocio(400, z.prettifyError(resultado.error))
   return db
@@ -139,18 +171,22 @@ export function adicionarLancamento(db: BancoDeDados, declaracaoId: number, dado
 }
 
 export function removerLancamento(db: BancoDeDados, declaracaoId: number, lancamentoId: number) {
-  db.delete(lancamentos).where(and(eq(lancamentos.id, lancamentoId), eq(lancamentos.declaracaoId, declaracaoId))).run()
+  const { changes } = db
+    .delete(lancamentos)
+    .where(and(eq(lancamentos.id, lancamentoId), eq(lancamentos.declaracaoId, declaracaoId)))
+    .run()
+  exigirRemocao(changes, `Lançamento ${lancamentoId} não encontrado nesta declaração.`)
 }
 
 export function adicionarBem(db: BancoDeDados, declaracaoId: number, dados: z.infer<typeof esquemaBem>) {
-  obterDeclaracao(db, declaracaoId)
-  return db.insert(bens).values({ ...dados, declaracaoId }).returning().get()
+  exigirDeclaracao(db, declaracaoId)
+  return db.insert(bens).values({ ...camposDoBem(dados), declaracaoId }).returning().get()
 }
 
 export function atualizarBem(db: BancoDeDados, declaracaoId: number, bemId: number, dados: z.infer<typeof esquemaBem>) {
   const atualizado = db
     .update(bens)
-    .set(dados)
+    .set(camposDoBem(dados))
     .where(and(eq(bens.id, bemId), eq(bens.declaracaoId, declaracaoId)))
     .returning()
     .get()
@@ -159,5 +195,6 @@ export function atualizarBem(db: BancoDeDados, declaracaoId: number, bemId: numb
 }
 
 export function removerBem(db: BancoDeDados, declaracaoId: number, bemId: number) {
-  db.delete(bens).where(and(eq(bens.id, bemId), eq(bens.declaracaoId, declaracaoId))).run()
+  const { changes } = db.delete(bens).where(and(eq(bens.id, bemId), eq(bens.declaracaoId, declaracaoId))).run()
+  exigirRemocao(changes, `Bem ${bemId} não encontrado nesta declaração.`)
 }
