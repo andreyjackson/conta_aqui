@@ -9,7 +9,9 @@ const porAno: Record<number, RegrasAno> = {
   2026: regras2026,
 }
 
-export const anosSuportados = Object.keys(porAno).map(Number).sort()
+export const anosSuportados = Object.keys(porAno)
+  .map(Number)
+  .sort((a, b) => a - b)
 
 export function obterRegras(anoCalendario: number): RegrasAno {
   const regras = porAno[anoCalendario]
