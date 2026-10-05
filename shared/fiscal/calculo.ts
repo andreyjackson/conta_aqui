@@ -1,6 +1,6 @@
 import { percentual, somar, type Centavos } from './dinheiro'
 import type { DeclaracaoEntrada } from './entrada'
-import { doTipo, naturezasSaude, type LancamentoDo } from './lancamentos'
+import { doTipo, naturezasSaude, type Lancamento, type LancamentoDo } from './lancamentos'
 import type { RegrasAno } from './regras/tipos'
 import { impostoPelaTabela } from './tabela'
 
@@ -42,6 +42,18 @@ function liquido(p: LancamentoDo<'pagamento'>): Centavos {
   return Math.max(0, p.valor - p.reembolso)
 }
 
+/**
+ * PGBL só é dedutível para quem contribui para a previdência oficial ou é aposentado ou pensionista
+ * (Lei 9.532/1997, art. 11). A condição vale para cada pessoa, não para a família.
+ */
+export function pgblDedutivelPara(lancamentos: Lancamento[], cpf: string): boolean {
+  return lancamentos.some(
+    (l) =>
+      (l.tipo === 'rendimento_pj' && l.beneficiarioCpf === cpf && (l.previdenciaOficial > 0 || l.aposentadoria)) ||
+      (l.tipo === 'rendimento_pf' && l.beneficiarioCpf === cpf && l.previdenciaOficial > 0),
+  )
+}
+
 export function calcularReducao(tributaveis: Centavos, imposto: Centavos, regras: RegrasAno): Centavos {
   const r = regras.reducao
   if (!r || imposto <= 0) return 0
@@ -64,13 +76,18 @@ export function calcularDeducoes(entrada: DeclaracaoEntrada, tributaveis: Centav
   const pj = doTipo(lancamentos, 'rendimento_pj')
   const pf = doTipo(lancamentos, 'rendimento_pf')
   const pagamentos = doTipo(lancamentos, 'pagamento')
-  const daNatureza = (...naturezas: string[]) => pagamentos.filter((p) => naturezas.includes(p.natureza))
+  const daNatureza = (...naturezas: LancamentoDo<'pagamento'>['natureza'][]) =>
+    pagamentos.filter((p) => naturezas.includes(p.natureza))
 
   const previdenciaOficial = somar([...pj.map((l) => l.previdenciaOficial), ...pf.map((l) => l.previdenciaOficial)])
 
-  // PGBL só é dedutível para quem contribui para a previdência oficial, até 12% dos tributáveis.
-  const pgbl = somar(daNatureza('previdencia_privada_pgbl').map(liquido))
-  const previdenciaPrivada = previdenciaOficial > 0 ? Math.min(pgbl, percentual(tributaveis, regras.percentualPgbl)) : 0
+  // PGBL de quem tem direito, somado, até 12% dos tributáveis da declaração.
+  const pgbl = somar(
+    daNatureza('previdencia_privada_pgbl')
+      .filter((p) => pgblDedutivelPara(lancamentos, p.beneficiarioCpf))
+      .map(liquido),
+  )
+  const previdenciaPrivada = Math.min(pgbl, percentual(tributaveis, regras.percentualPgbl))
 
   const dependentes = entrada.dependentes.length * regras.deducaoPorDependente
 

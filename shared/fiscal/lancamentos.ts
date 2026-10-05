@@ -34,6 +34,8 @@ export const rendimentoPJ = z.object({
   impostoRetido: centavos,
   decimoTerceiro: centavos,
   impostoRetido13: centavos,
+  /** Informe de aposentadoria ou pensão (INSS ou regime próprio). Libera a dedução do PGBL sem contribuição oficial. */
+  aposentadoria: z.boolean(),
 })
 
 export const rendimentoPF = z.object({

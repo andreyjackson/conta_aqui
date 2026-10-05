@@ -29,6 +29,7 @@ export function salario(rendimentos: number, extras: Partial<LancamentoDo<'rendi
     impostoRetido: 0,
     decimoTerceiro: 0,
     impostoRetido13: 0,
+    aposentadoria: false,
     ...extras,
   }
 }
