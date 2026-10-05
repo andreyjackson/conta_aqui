@@ -1,0 +1,5 @@
+{
+  "extends": "./.nuxt/tsconfig.server.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["tests/fiscal/**/*.ts", "tests/server/**/*.ts"]
+}
