@@ -4,7 +4,7 @@ import { esquemaLancamento } from '../../shared/fiscal'
 import { anosSuportados } from '../../shared/fiscal/regras'
 import type { BancoDeDados } from '../db/cliente'
 import { bens, declaracoes, dependentes, lancamentos, pessoas } from '../db/schema'
-import { ErroNegocio } from './erros'
+import { ErroNegocio, mensagemDeValidacao } from './erros'
 
 export const esquemaNovaDeclaracao = z.object({
   pessoaId: z.number().int().positive(),
@@ -162,7 +162,7 @@ export function removerDependente(db: BancoDeDados, declaracaoId: number, depend
 export function adicionarLancamento(db: BancoDeDados, declaracaoId: number, dados: unknown) {
   exigirDeclaracao(db, declaracaoId)
   const resultado = esquemaLancamento.safeParse(dados)
-  if (!resultado.success) throw new ErroNegocio(400, z.prettifyError(resultado.error))
+  if (!resultado.success) throw new ErroNegocio(400, mensagemDeValidacao(resultado.error))
   return db
     .insert(lancamentos)
     .values({ declaracaoId, tipo: resultado.data.tipo, dados: resultado.data })
