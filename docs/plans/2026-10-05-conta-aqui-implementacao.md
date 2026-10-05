@@ -22,6 +22,7 @@ Todo o código deste plano foi executado num protótipo antes de ser escrito aqu
 - **Código e textos em português.** Nomes de funções, variáveis, mensagens e testes.
 - **O motor fiscal não importa nada do Nuxt.** Ele usa imports relativos e roda direto no Vitest.
 - **Erros de negócio usam `ErroNegocio`.** As rotas transformam esse erro na resposta HTTP certa.
+- **Rode `npx nuxi typecheck` antes de cada commit.** O Vitest não confere tipos, então um erro de tipo passa nos testes.
 - **Um commit por tarefa.**
 
 **Skills relacionados:** @test-driven-development para o ciclo de cada tarefa, @requesting-code-review ao fim de cada fase e @finishing-a-development-branch no final.
@@ -1366,6 +1367,7 @@ function liquido(p: LancamentoDo<'pagamento'>): Centavos {
 export function pgblDedutivelPara(lancamentos: Lancamento[], cpf: string): boolean {
   return lancamentos.some(
     (l) =>
+      'beneficiarioCpf' in l &&
       l.beneficiarioCpf === cpf &&
       ((l.tipo === 'rendimento_pj' && (l.previdenciaOficial > 0 || l.aposentadoria)) ||
         (l.tipo === 'rendimento_pf' && l.previdenciaOficial > 0) ||
