@@ -1,13 +1,29 @@
 import { z } from 'zod'
 import { cpfValido, documentoValido } from './documentos'
 
+// Mensagens padrão do Zod em português do Brasil, para os campos sem mensagem própria.
+z.config(z.locales.ptBR())
+
 const centavos = z.number().int('Use centavos inteiros').nonnegative('O valor não pode ser negativo')
 export const esquemaCpf = z.string().regex(/^\d{11}$/, 'CPF com 11 dígitos, só números').refine(cpfValido, 'CPF inválido')
 const documento = z
   .string()
   .regex(/^(\d{11}|[0-9A-Z]{12}\d{2})$/, 'CPF (11 dígitos) ou CNPJ (14 caracteres), sem pontuação')
   .refine(documentoValido, 'CPF ou CNPJ inválido')
-const parte = z.object({ documento, nome: z.string().trim().min(1, 'Informe o nome') })
+
+/** Data AAAA-MM-DD que existe no calendário (recusa 2025-02-30). */
+export const esquemaData = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Data no formato AAAA-MM-DD')
+  .refine((s) => {
+    const data = new Date(`${s}T00:00:00Z`)
+    return !Number.isNaN(data.getTime()) && data.toISOString().startsWith(s)
+  }, 'Data inexistente')
+
+const texto = (maximo: number, mensagem: string) =>
+  z.string().trim().min(1, mensagem).max(maximo, `Use no máximo ${maximo} caracteres`)
+
+const parte = z.object({ documento, nome: texto(150, 'Informe o nome') })
 
 export const rendimentoPJ = z.object({
   tipo: z.literal('rendimento_pj'),
@@ -68,19 +84,21 @@ export const pagamento = z.object({
   reembolso: centavos,
 })
 
+/** Sempre do titular. O ano vem da declaração. */
 export const rendaVariavel = z.object({
   tipo: z.literal('renda_variavel'),
-  mes: z.number().int().min(1).max(12),
+  mes: z.number().int().min(1, 'Mês de 1 a 12').max(12, 'Mês de 1 a 12'),
   mercado: z.enum(['comum', 'day_trade', 'fii']),
   /** Lucro (positivo) ou prejuízo (negativo) do mês, do relatório da corretora. */
-  resultado: z.number().int(),
+  resultado: z.number().int('Use centavos inteiros'),
   impostoPago: centavos,
 })
 
+/** Sempre do titular. A apuração detalhada fica com o programa GCAP da Receita. */
 export const ganhoCapital = z.object({
   tipo: z.literal('ganho_capital'),
-  descricao: z.string().trim().min(1),
-  dataAlienacao: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  descricao: texto(200, 'Descreva o que foi vendido'),
+  dataAlienacao: esquemaData,
   valorAlienacao: centavos,
   custoAquisicao: centavos,
   impostoPago: centavos,
