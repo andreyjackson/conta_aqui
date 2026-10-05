@@ -101,9 +101,10 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
   adicionar({
     ficha: 'Alimentandos',
     instrucao: 'Cadastre aqui quem recebe pensão alimentícia judicial. O pagamento só pode ser lançado depois.',
-    itens: pensoes.map((x) => ({
-      titulo: x.prestador.nome,
-      campos: [{ rotulo: 'CPF', valor: formatarDocumento(x.prestador.documento) }],
+    // Uma pessoa por CPF, mesmo com vários pagamentos de pensão.
+    itens: [...new Map(pensoes.map((x) => [x.prestador.documento, x.prestador])).values()].map((p) => ({
+      titulo: p.nome,
+      campos: [{ rotulo: 'CPF', valor: formatarDocumento(p.documento) }],
     })),
   })
 
@@ -212,7 +213,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
   adicionar({
     ficha: 'Renda Variável',
     instrucao:
-      'Ações e day-trade ficam na subficha Operações Comuns / Day-Trade, na linha Mercado à vista – ações. Lucros com opções, futuros ou ETFs vão na linha do mercado certo. Fundos imobiliários ficam na subficha Operações Fundos Invest. Imob. Meses sem operação ficam zerados.',
+      'Ações e day-trade ficam na subficha Operações Comuns / Day-Trade, na linha Mercado à vista – ações. Lucros com opções ou futuros vão na linha do mercado certo. Fundos imobiliários ficam na subficha Operações Fundos Invest. Imob. Meses sem operação ficam zerados.',
     itens: rendaVariavelPorMes(doTipo(l, 'renda_variavel')),
   })
 

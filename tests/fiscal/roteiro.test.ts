@@ -48,6 +48,7 @@ describe('roteiro com aluguel, bolsa, pensão, bens e venda', () => {
       { tipo: 'renda_variavel', mes: 3, mercado: 'comum', resultado: reais(-200), impostoPago: 0 },
       { tipo: 'renda_variavel', mes: 3, mercado: 'fii', resultado: reais(300), impostoPago: reais(60) },
       pagamento('pensao_alimenticia', 1000, { prestador: { documento: CPF_FILHO, nome: 'Davi' } }),
+      pagamento('pensao_alimenticia', 1000, { prestador: { documento: CPF_FILHO, nome: 'Davi' } }),
       {
         tipo: 'ganho_capital', descricao: 'Venda do terreno', dataAlienacao: '2025-08-20',
         valorAlienacao: reais(120000), custoAquisicao: reais(100000), impostoPago: reais(3000),
@@ -89,8 +90,8 @@ describe('roteiro com aluguel, bolsa, pensão, bens e venda', () => {
     ])
   })
 
-  it('liga a pensão à ficha Alimentandos', () => {
-    expect(ficha('Alimentandos').itens[0]!.titulo).toBe('Davi')
+  it('liga a pensão à ficha Alimentandos, com cada pessoa uma vez só', () => {
+    expect(ficha('Alimentandos').itens.map((i) => i.titulo)).toEqual(['Davi'])
     expect(ficha('Pagamentos Efetuados').itens[0]!.campos).toContainEqual({
       rotulo: 'Alimentando',
       valor: 'Escolha a pessoa cadastrada na ficha Alimentandos',
