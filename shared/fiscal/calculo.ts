@@ -51,6 +51,7 @@ function liquido(p: LancamentoDo<'pagamento'>): Centavos {
 export function pgblDedutivelPara(lancamentos: Lancamento[], cpf: string): boolean {
   return lancamentos.some(
     (l) =>
+      'beneficiarioCpf' in l &&
       l.beneficiarioCpf === cpf &&
       ((l.tipo === 'rendimento_pj' && (l.previdenciaOficial > 0 || l.aposentadoria)) ||
         (l.tipo === 'rendimento_pf' && l.previdenciaOficial > 0) ||
