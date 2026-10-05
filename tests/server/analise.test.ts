@@ -33,5 +33,15 @@ describe('análise', () => {
     const painel = painelDaFamilia(db)
     expect(painel.find((p) => p.titular === 'Caio')!.bloqueantes).toBe(1)
     expect(painel.find((p) => p.titular === 'Ana')!.bloqueantes).toBe(1)
+    expect(analisar(db, daAna.id).alertas.map((a) => a.codigo)).toContain('cpf-duplicado')
+  })
+
+  it('a mesma família em anos diferentes não gera bloqueio', () => {
+    const { ana, bia } = familia(db)
+    for (const ano of [2025, 2026]) {
+      const d = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: ano })
+      adicionarDependente(db, d.id, { pessoaId: bia.id, parentesco: 'filho_ate_21' })
+    }
+    expect(painelDaFamilia(db).map((p) => p.bloqueantes)).toEqual([0, 0])
   })
 })
