@@ -225,7 +225,7 @@ describe('dinheiro', () => {
   })
 
   it('formata em reais no padrão brasileiro', () => {
-    expect(formatarReais(123456)).toBe('R$ 1.234,56')
+    expect(formatarReais(123456)).toBe('R$\u00a01.234,56')
   })
 })
 ```
@@ -1473,7 +1473,7 @@ describe('roteiro', () => {
 
   it('traz os campos do informe formatados', () => {
     const pj = roteiro.find((f) => f.ficha.includes('Pessoa Jurídica'))!
-    expect(pj.itens[0]!.campos).toContainEqual({ rotulo: 'Imposto retido na fonte', valor: 'R$ 12.000,00' })
+    expect(pj.itens[0]!.campos).toContainEqual({ rotulo: 'Imposto retido na fonte', valor: 'R$\u00a012.000,00' })
     expect(pj.itens[0]!.campos).toContainEqual({ rotulo: 'CNPJ/CPF da fonte pagadora', valor: '11.222.333/0001-81' })
   })
 
