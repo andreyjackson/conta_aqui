@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 92 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 97 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -1829,7 +1829,7 @@ git commit -m "feat(fiscal): alertas de malha fina"
 
 ### Tarefa 9: Rótulos, roteiro de preenchimento e ponto de entrada do motor
 
-O roteiro lista, ficha por ficha, o que digitar no programa da Receita. Ele usa os nomes das fichas e não os códigos numéricos, porque os códigos mudam entre versões do programa. Os rótulos ficam num arquivo próprio, porque o roteiro e os formulários usam os mesmos textos.
+O roteiro lista, ficha por ficha, o que digitar no programa da Receita. Alguns pontos seguem o programa à risca: o aluguel entra já sem as despesas do locador, porque o programa não tem campo para elas; operações comuns e day-trade do mesmo mês dividem uma linha, e fundos imobiliários ficam em outra subficha; a pensão alimentícia exige cadastrar o alimentando antes. Ele usa os nomes das fichas e não os códigos numéricos, porque os códigos mudam entre versões do programa. Os rótulos ficam num arquivo próprio, porque o roteiro e os formulários usam os mesmos textos.
 
 **Arquivos:**
 - Criar: `shared/fiscal/rotulos.ts`, `shared/fiscal/roteiro.ts`, `shared/fiscal/index.ts`
@@ -1841,7 +1841,7 @@ O roteiro lista, ficha por ficha, o que digitar no programa da Receita. Ele usa 
 import { describe, expect, it } from 'vitest'
 import { analisarDeclaracao } from '../../shared/fiscal'
 import { reais } from '../../shared/fiscal/dinheiro'
-import { CPF_FILHA, entradaBase, pagamento, salario } from './fixtures'
+import { CPF_FILHA, CPF_FILHO, CPF_TITULAR, entradaBase, pagamento, salario } from './fixtures'
 
 describe('roteiro', () => {
   const entrada = entradaBase({
@@ -1875,6 +1875,79 @@ describe('roteiro', () => {
     expect(resumo.itens[0]!.campos.map((c) => c.rotulo)).toContain('Imposto a restituir')
   })
 })
+
+describe('roteiro com aluguel, bolsa, pensão, bens e venda', () => {
+  const entrada = entradaBase({
+    lancamentos: [
+      {
+        tipo: 'rendimento_pf', natureza: 'aluguel', beneficiarioCpf: CPF_TITULAR,
+        pagador: { documento: CPF_FILHA, nome: 'Inquilina' },
+        valor: reais(60000), despesasAluguel: reais(6000), previdenciaOficial: 0, carneLeaoPago: 0,
+      },
+      { tipo: 'renda_variavel', mes: 3, mercado: 'day_trade', resultado: reais(500), impostoPago: reais(100) },
+      { tipo: 'renda_variavel', mes: 3, mercado: 'comum', resultado: reais(-200), impostoPago: 0 },
+      { tipo: 'renda_variavel', mes: 3, mercado: 'fii', resultado: reais(300), impostoPago: reais(60) },
+      pagamento('pensao_alimenticia', 1000, { prestador: { documento: CPF_FILHO, nome: 'Davi' } }),
+      {
+        tipo: 'ganho_capital', descricao: 'Venda do terreno', dataAlienacao: '2025-08-20',
+        valorAlienacao: reais(120000), custoAquisicao: reais(100000), impostoPago: reais(3000),
+      },
+    ],
+    bens: [{ grupo: '06', codigo: '01', descricao: 'Conta corrente', saldoAnterior: reais(1000), saldoAtual: reais(5000) }],
+  })
+  const { roteiro } = analisarDeclaracao(entrada, { cpfsEmOutrasDeclaracoes: [] })
+  const ficha = (nome: string) => roteiro.find((f) => f.ficha === nome)!
+
+  it('segue a ordem do programa, com Alimentandos e Renda Variável no lugar certo', () => {
+    expect(roteiro.map((f) => f.ficha)).toEqual([
+      'Identificação do Contribuinte',
+      'Alimentandos',
+      'Rendimentos Tributáveis Recebidos de Pessoa Física e do Exterior',
+      'Pagamentos Efetuados',
+      'Bens e Direitos',
+      'Ganhos de Capital',
+      'Renda Variável',
+      'Resumo',
+    ])
+  })
+
+  it('manda digitar o aluguel já sem as despesas do locador', () => {
+    const campos = ficha('Rendimentos Tributáveis Recebidos de Pessoa Física e do Exterior').itens[0]!.campos
+    expect(campos).toContainEqual({
+      rotulo: 'Aluguéis no ano (já sem IPTU, condomínio e taxa de administração)',
+      valor: 'R$ 54.000,00',
+    })
+  })
+
+  it('junta comuns e day-trade do mês numa linha e separa os fundos imobiliários', () => {
+    const itens = ficha('Renda Variável').itens
+    expect(itens.map((i) => i.titulo)).toEqual(['Mês 3: Operações Comuns / Day-Trade', 'Mês 3: Operações Fundos Invest. Imob.'])
+    expect(itens[0]!.campos).toEqual([
+      { rotulo: 'Mercado à vista – ações, operações comuns', valor: '-R$ 200,00' },
+      { rotulo: 'Mercado à vista – ações, day-trade', valor: 'R$ 500,00' },
+      { rotulo: 'Imposto pago', valor: 'R$ 100,00' },
+    ])
+  })
+
+  it('liga a pensão à ficha Alimentandos', () => {
+    expect(ficha('Alimentandos').itens[0]!.titulo).toBe('Davi')
+    expect(ficha('Pagamentos Efetuados').itens[0]!.campos).toContainEqual({
+      rotulo: 'Alimentando',
+      valor: 'Escolha a pessoa cadastrada na ficha Alimentandos',
+    })
+  })
+
+  it('mostra bens com os dois anos e o resumo com imposto a pagar', () => {
+    expect(ficha('Bens e Direitos').itens[0]!.campos.map((c) => c.rotulo)).toEqual([
+      'Grupo e código', 'Discriminação', 'Situação em 31/12/2024', 'Situação em 31/12/2025',
+    ])
+    const resumo = ficha('Resumo')
+    expect(resumo.instrucao).toContain('por desconto simplificado')
+    expect(resumo.itens[0]!.campos.map((c) => c.rotulo)).toEqual([
+      'Total de rendimentos tributáveis', 'Imposto devido', 'Imposto já pago', 'Imposto a pagar', 'Total de bens em 31/12/2025',
+    ])
+  })
+})
 ```
 
 **Passo 2: Rodar e ver falhar**
@@ -1890,7 +1963,7 @@ Esperado: FAIL, porque `shared/fiscal/index.ts` não existe.
 import type { Parentesco } from './entrada'
 
 export const PARENTESCO: Record<Parentesco, string> = {
-  conjuge: 'Cônjuge ou companheiro(a)',
+  conjuge: 'Cônjuge ou companheiro(a) (escolha a opção certa no programa)',
   filho_ate_21: 'Filho(a) ou enteado(a) até 21 anos',
   filho_universitario_ate_24: 'Filho(a) ou enteado(a) universitário(a) até 24 anos',
   filho_incapaz: 'Filho(a) ou enteado(a) incapacitado(a) para o trabalho',
@@ -1917,7 +1990,7 @@ export const NATUREZA: Record<string, string> = {
   fisioterapeuta: 'Fisioterapeutas',
   hospital_clinica_laboratorio: 'Hospitais, clínicas e laboratórios',
   plano_saude: 'Planos de saúde',
-  outros_saude: 'Outras despesas de saúde',
+  outros_saude: 'Outra despesa de saúde (escolha o código mais próximo)',
   instrucao: 'Instrução (educação)',
   previdencia_privada_pgbl: 'Previdência complementar (PGBL)',
   pensao_alimenticia: 'Pensão alimentícia judicial',
@@ -1942,7 +2015,7 @@ import type { ResultadoCalculo } from './calculo'
 import { formatarReais, somar } from './dinheiro'
 import { formatarDocumento } from './documentos'
 import type { DeclaracaoEntrada } from './entrada'
-import { doTipo } from './lancamentos'
+import { doTipo, type LancamentoDo } from './lancamentos'
 import { NATUREZA, PARENTESCO } from './rotulos'
 
 export interface CampoRoteiro {
@@ -1963,9 +2036,47 @@ export interface FichaRoteiro {
 
 const r = formatarReais
 
+/** "2025-05-10" -> "10/05/2025" */
+function formatarData(data: string): string {
+  return data.split('-').reverse().join('/')
+}
+
 function nomePorCpf(entrada: DeclaracaoEntrada): (cpf: string) => string {
   const nomes = new Map([entrada.titular, ...entrada.dependentes].map((p) => [p.cpf, p.nome]))
-  return (cpf) => (cpf === entrada.titular.cpf ? 'Titular' : `Dependente ${nomes.get(cpf) ?? cpf}`)
+  return (cpf) => (cpf === entrada.titular.cpf ? 'Titular' : `Dependente ${nomes.get(cpf) ?? formatarDocumento(cpf)}`)
+}
+
+/** Comuns e day-trade dividem a mesma linha mensal no programa, com um só campo de imposto pago. */
+function rendaVariavelPorMes(lista: LancamentoDo<'renda_variavel'>[]): ItemRoteiro[] {
+  const itens: ItemRoteiro[] = []
+  const meses = [...new Set(lista.map((x) => x.mes))].sort((a, b) => a - b)
+  for (const mes of meses) {
+    const doMes = lista.filter((x) => x.mes === mes)
+    const resultado = (mercado: LancamentoDo<'renda_variavel'>['mercado']) =>
+      somar(doMes.filter((x) => x.mercado === mercado).map((x) => x.resultado))
+    const acoes = doMes.filter((x) => x.mercado !== 'fii')
+    if (acoes.length > 0) {
+      itens.push({
+        titulo: `Mês ${mes}: Operações Comuns / Day-Trade`,
+        campos: [
+          { rotulo: 'Mercado à vista – ações, operações comuns', valor: r(resultado('comum')) },
+          { rotulo: 'Mercado à vista – ações, day-trade', valor: r(resultado('day_trade')) },
+          { rotulo: 'Imposto pago', valor: r(somar(acoes.map((x) => x.impostoPago))) },
+        ],
+      })
+    }
+    const fii = doMes.filter((x) => x.mercado === 'fii')
+    if (fii.length > 0) {
+      itens.push({
+        titulo: `Mês ${mes}: Operações Fundos Invest. Imob.`,
+        campos: [
+          { rotulo: 'Resultado do mês', valor: r(resultado('fii')) },
+          { rotulo: 'Imposto pago', valor: r(somar(fii.map((x) => x.impostoPago))) },
+        ],
+      })
+    }
+  }
+  return itens
 }
 
 export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalculo): FichaRoteiro[] {
@@ -1975,6 +2086,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
   const adicionar = (ficha: FichaRoteiro) => {
     if (ficha.itens.length > 0) fichas.push(ficha)
   }
+  const pensoes = doTipo(l, 'pagamento').filter((x) => x.natureza === 'pensao_alimenticia')
 
   adicionar({
     ficha: 'Identificação do Contribuinte',
@@ -1982,7 +2094,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
       titulo: entrada.titular.nome,
       campos: [
         { rotulo: 'CPF', valor: formatarDocumento(entrada.titular.cpf) },
-        { rotulo: 'Data de nascimento', valor: entrada.titular.dataNascimento.split('-').reverse().join('/') },
+        { rotulo: 'Data de nascimento', valor: formatarData(entrada.titular.dataNascimento) },
       ],
     }],
   })
@@ -1994,13 +2106,23 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
       campos: [
         { rotulo: 'Tipo de dependência', valor: PARENTESCO[d.parentesco] },
         { rotulo: 'CPF', valor: formatarDocumento(d.cpf) },
-        { rotulo: 'Data de nascimento', valor: d.dataNascimento.split('-').reverse().join('/') },
+        { rotulo: 'Data de nascimento', valor: formatarData(d.dataNascimento) },
       ],
     })),
   })
 
   adicionar({
+    ficha: 'Alimentandos',
+    instrucao: 'Cadastre aqui quem recebe pensão alimentícia judicial. O pagamento só pode ser lançado depois.',
+    itens: pensoes.map((x) => ({
+      titulo: x.prestador.nome,
+      campos: [{ rotulo: 'CPF', valor: formatarDocumento(x.prestador.documento) }],
+    })),
+  })
+
+  adicionar({
     ficha: 'Rendimentos Tributáveis Recebidos de Pessoa Jurídica',
+    instrucao: 'Rendimentos de dependentes vão na aba Dependentes desta ficha.',
     itens: doTipo(l, 'rendimento_pj').map((x) => ({
       titulo: `${x.fonte.nome} (${quem(x.beneficiarioCpf)})`,
       campos: [
@@ -2016,21 +2138,27 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
 
   adicionar({
     ficha: 'Rendimentos Tributáveis Recebidos de Pessoa Física e do Exterior',
-    instrucao: 'Se você usou o carnê-leão web, importe os dados dele em vez de digitar mês a mês.',
+    instrucao:
+      'Se você usou o carnê-leão web, importe os dados dele. Sem ele, distribua os valores pelos meses em que recebeu. Rendimentos de dependentes vão na aba Dependentes.',
     itens: doTipo(l, 'rendimento_pf').map((x) => ({
       titulo: `${NATUREZA[x.natureza]}: ${x.pagador.nome} (${quem(x.beneficiarioCpf)})`,
       campos: [
         { rotulo: 'CPF do pagador', valor: formatarDocumento(x.pagador.documento) },
-        { rotulo: 'Valor recebido no ano', valor: r(x.valor) },
-        ...(x.natureza === 'aluguel' ? [{ rotulo: 'Despesas do aluguel pagas pelo locador', valor: r(x.despesasAluguel) }] : []),
+        x.natureza === 'aluguel'
+          ? {
+              rotulo: 'Aluguéis no ano (já sem IPTU, condomínio e taxa de administração)',
+              valor: r(Math.max(0, x.valor - x.despesasAluguel)),
+            }
+          : { rotulo: `${NATUREZA[x.natureza]} no ano`, valor: r(x.valor) },
         { rotulo: 'Previdência oficial', valor: r(x.previdenciaOficial) },
-        { rotulo: 'Carnê-leão pago', valor: r(x.carneLeaoPago) },
+        { rotulo: 'DARF pago (código 0190, carnê-leão)', valor: r(x.carneLeaoPago) },
       ],
     })),
   })
 
   adicionar({
     ficha: 'Rendimentos Isentos e Não Tributáveis',
+    instrucao: 'Para rendimentos de dependentes, escolha o dependente como beneficiário.',
     itens: doTipo(l, 'rendimento_isento').map((x) => ({
       titulo: `${NATUREZA[x.natureza]} (${quem(x.beneficiarioCpf)})`,
       campos: [
@@ -2042,7 +2170,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
 
   adicionar({
     ficha: 'Rendimentos Sujeitos à Tributação Exclusiva/Definitiva',
-    instrucao: 'O 13º salário já entra pela ficha de rendimentos de pessoa jurídica.',
+    instrucao: 'O 13º salário já entra pela ficha de rendimentos de pessoa jurídica. Para dependentes, escolha o dependente como beneficiário.',
     itens: doTipo(l, 'rendimento_exclusivo').map((x) => ({
       titulo: `${NATUREZA[x.natureza]} (${quem(x.beneficiarioCpf)})`,
       campos: [
@@ -2053,27 +2181,15 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
   })
 
   adicionar({
-    ficha: 'Renda Variável',
-    instrucao: 'Preencha cada mês com o resultado do relatório da corretora. Meses sem operação ficam zerados.',
-    itens: doTipo(l, 'renda_variavel')
-      .toSorted((a, b) => a.mes - b.mes)
-      .map((x) => ({
-        titulo: `Mês ${x.mes}: ${NATUREZA[x.mercado]}`,
-        campos: [
-          { rotulo: 'Resultado do mês', valor: r(x.resultado) },
-          { rotulo: 'Imposto pago (DARF)', valor: r(x.impostoPago) },
-        ],
-      })),
-  })
-
-  adicionar({
     ficha: 'Pagamentos Efetuados',
     instrucao: 'Escolha no programa o código que corresponde ao tipo indicado em cada item.',
     itens: doTipo(l, 'pagamento').map((x) => ({
       titulo: `${NATUREZA[x.natureza]}: ${x.prestador.nome}`,
       campos: [
         { rotulo: 'CPF/CNPJ do beneficiário do pagamento', valor: formatarDocumento(x.prestador.documento) },
-        { rotulo: 'Pago para', valor: quem(x.beneficiarioCpf) },
+        x.natureza === 'pensao_alimenticia'
+          ? { rotulo: 'Alimentando', valor: 'Escolha a pessoa cadastrada na ficha Alimentandos' }
+          : { rotulo: 'Pago para', valor: quem(x.beneficiarioCpf) },
         { rotulo: 'Valor pago', valor: r(x.valor) },
         { rotulo: 'Parcela não dedutível/reembolsada', valor: r(x.reembolso) },
       ],
@@ -2086,6 +2202,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
       titulo: b.descricao,
       campos: [
         { rotulo: 'Grupo e código', valor: `${b.grupo} / ${b.codigo}` },
+        { rotulo: 'Discriminação', valor: b.descricao },
         { rotulo: `Situação em 31/12/${entrada.anoCalendario - 1}`, valor: r(b.saldoAnterior) },
         { rotulo: `Situação em 31/12/${entrada.anoCalendario}`, valor: r(b.saldoAtual) },
       ],
@@ -2098,11 +2215,18 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
     itens: doTipo(l, 'ganho_capital').map((x) => ({
       titulo: x.descricao,
       campos: [
-        { rotulo: 'Data da venda', valor: x.dataAlienacao.split('-').reverse().join('/') },
+        { rotulo: 'Data da venda', valor: formatarData(x.dataAlienacao) },
         { rotulo: 'Ganho estimado sem isenções', valor: r(Math.max(0, x.valorAlienacao - x.custoAquisicao)) },
         { rotulo: 'Imposto pago', valor: r(x.impostoPago) },
       ],
     })),
+  })
+
+  adicionar({
+    ficha: 'Renda Variável',
+    instrucao:
+      'Ações e day-trade ficam na subficha Operações Comuns / Day-Trade, na linha Mercado à vista – ações. Lucros com opções, futuros ou ETFs vão na linha do mercado certo. Fundos imobiliários ficam na subficha Operações Fundos Invest. Imob. Meses sem operação ficam zerados.',
+    itens: rendaVariavelPorMes(doTipo(l, 'renda_variavel')),
   })
 
   const escolhido = calculo[calculo.recomendado]
@@ -2119,7 +2243,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
           rotulo: escolhido.saldo >= 0 ? 'Imposto a pagar' : 'Imposto a restituir',
           valor: r(Math.abs(escolhido.saldo)),
         },
-        { rotulo: 'Total de bens em 31/12', valor: r(somar(entrada.bens.map((b) => b.saldoAtual))) },
+        { rotulo: `Total de bens em 31/12/${entrada.anoCalendario}`, valor: r(somar(entrada.bens.map((b) => b.saldoAtual))) },
       ],
     }],
   })
@@ -2170,7 +2294,7 @@ export { formatarDocumento, cpfValido } from './documentos'
 **Passo 6: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/roteiro.test.ts`
-Esperado: PASS, 3 testes.
+Esperado: PASS, 8 testes.
 
 **Passo 7: Commit**
 
@@ -2493,7 +2617,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 81 testes em 9 arquivos.
+Esperado: PASS, 86 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -3319,7 +3443,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 92 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 93 testes em 14 arquivos.
+Esperado: PASS, 97 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 98 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -4394,7 +4518,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 92 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 97 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
