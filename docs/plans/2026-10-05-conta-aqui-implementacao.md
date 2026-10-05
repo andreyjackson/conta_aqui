@@ -1888,6 +1888,7 @@ describe('roteiro com aluguel, bolsa, pensão, bens e venda', () => {
       { tipo: 'renda_variavel', mes: 3, mercado: 'comum', resultado: reais(-200), impostoPago: 0 },
       { tipo: 'renda_variavel', mes: 3, mercado: 'fii', resultado: reais(300), impostoPago: reais(60) },
       pagamento('pensao_alimenticia', 1000, { prestador: { documento: CPF_FILHO, nome: 'Davi' } }),
+      pagamento('pensao_alimenticia', 1000, { prestador: { documento: CPF_FILHO, nome: 'Davi' } }),
       {
         tipo: 'ganho_capital', descricao: 'Venda do terreno', dataAlienacao: '2025-08-20',
         valorAlienacao: reais(120000), custoAquisicao: reais(100000), impostoPago: reais(3000),
@@ -1929,8 +1930,8 @@ describe('roteiro com aluguel, bolsa, pensão, bens e venda', () => {
     ])
   })
 
-  it('liga a pensão à ficha Alimentandos', () => {
-    expect(ficha('Alimentandos').itens[0]!.titulo).toBe('Davi')
+  it('liga a pensão à ficha Alimentandos, com cada pessoa uma vez só', () => {
+    expect(ficha('Alimentandos').itens.map((i) => i.titulo)).toEqual(['Davi'])
     expect(ficha('Pagamentos Efetuados').itens[0]!.campos).toContainEqual({
       rotulo: 'Alimentando',
       valor: 'Escolha a pessoa cadastrada na ficha Alimentandos',
@@ -2114,9 +2115,10 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
   adicionar({
     ficha: 'Alimentandos',
     instrucao: 'Cadastre aqui quem recebe pensão alimentícia judicial. O pagamento só pode ser lançado depois.',
-    itens: pensoes.map((x) => ({
-      titulo: x.prestador.nome,
-      campos: [{ rotulo: 'CPF', valor: formatarDocumento(x.prestador.documento) }],
+    // Uma pessoa por CPF, mesmo com vários pagamentos de pensão.
+    itens: [...new Map(pensoes.map((x) => [x.prestador.documento, x.prestador])).values()].map((p) => ({
+      titulo: p.nome,
+      campos: [{ rotulo: 'CPF', valor: formatarDocumento(p.documento) }],
     })),
   })
 
@@ -2225,7 +2227,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
   adicionar({
     ficha: 'Renda Variável',
     instrucao:
-      'Ações e day-trade ficam na subficha Operações Comuns / Day-Trade, na linha Mercado à vista – ações. Lucros com opções, futuros ou ETFs vão na linha do mercado certo. Fundos imobiliários ficam na subficha Operações Fundos Invest. Imob. Meses sem operação ficam zerados.',
+      'Ações e day-trade ficam na subficha Operações Comuns / Day-Trade, na linha Mercado à vista – ações. Lucros com opções ou futuros vão na linha do mercado certo. Fundos imobiliários ficam na subficha Operações Fundos Invest. Imob. Meses sem operação ficam zerados.',
     itens: rendaVariavelPorMes(doTipo(l, 'renda_variavel')),
   })
 
