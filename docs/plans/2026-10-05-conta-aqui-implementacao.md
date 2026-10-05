@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 123 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 124 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -2771,6 +2771,7 @@ Uma pessoa da família existe uma vez só na tabela `pessoas`, seja titular ou d
 
 **Arquivos:**
 - Criar: `server/db/schema.ts`, `server/db/cliente.ts`, `drizzle.config.ts`
+- Teste: `tests/server/cliente.test.ts`
 - Gerado: `server/db/migracoes/0000_inicial.sql` e `server/db/migracoes/meta/`
 
 **Passo 1: Escrever o esquema**
@@ -2905,6 +2906,8 @@ CREATE UNIQUE INDEX `pessoas_cpf_unique` ON `pessoas` (`cpf`);
 
 O cliente aplica as migrações sempre que abre o banco. Nos testes, o banco fica em memória.
 
+As migrações rodam com as chaves estrangeiras desligadas. O migrator do Drizzle usa uma transação, onde `PRAGMA foreign_keys` não tem efeito. Uma migração futura que recriasse a tabela `declaracoes` apagaria em cascata dependentes, lançamentos e bens. Depois da migração, o cliente confere a integridade e religa as chaves.
+
 `server/db/cliente.ts`:
 
 ```ts
@@ -2920,21 +2923,49 @@ export function criarBanco(arquivo: string) {
   if (arquivo !== ':memory:') mkdirSync(dirname(arquivo), { recursive: true })
   const sqlite = new Database(arquivo)
   sqlite.pragma('journal_mode = WAL')
-  sqlite.pragma('foreign_keys = ON')
+  // As migrações rodam com chaves estrangeiras desligadas. O migrator usa uma transação, onde
+  // PRAGMA foreign_keys não tem efeito, e recriar `declaracoes` apagaria em cascata dependentes,
+  // lançamentos e bens. Depois conferimos a integridade e religamos.
+  sqlite.pragma('foreign_keys = OFF')
   const db = drizzle(sqlite, { schema })
   migrate(db, { migrationsFolder: resolve('server/db/migracoes') })
+  const violacoes = sqlite.pragma('foreign_key_check') as unknown[]
+  if (violacoes.length > 0) {
+    throw new Error(`A migração deixou chaves estrangeiras inválidas: ${JSON.stringify(violacoes)}`)
+  }
+  sqlite.pragma('foreign_keys = ON')
   return db
 }
 
 export type BancoDeDados = ReturnType<typeof criarBanco>
 ```
 
-**Passo 5: Commit**
+**Passo 5: Testar o cliente**
 
-O cliente é testado na próxima tarefa.
+`tests/server/cliente.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { criarBanco } from '../../server/db/cliente'
+import { declaracoes } from '../../server/db/schema'
+
+describe('criarBanco', () => {
+  it('aplica as migrações e deixa as chaves estrangeiras ligadas', () => {
+    const db = criarBanco(':memory:')
+    expect(db.$client.pragma('foreign_keys', { simple: true })).toBe(1)
+    // Declaração de uma pessoa que não existe precisa ser recusada.
+    expect(() => db.insert(declaracoes).values({ pessoaId: 999, anoCalendario: 2025 }).run()).toThrow(/FOREIGN KEY/)
+  })
+})
+```
+
+Rode: `npx vitest run tests/server/cliente.test.ts`
+Esperado: PASS, 1 teste.
+
+**Passo 6: Commit**
 
 ```bash
-git add server/db drizzle.config.ts
+git add server/db drizzle.config.ts tests/server/cliente.test.ts
 git commit -m "feat(db): esquema SQLite e migração inicial"
 ```
 
@@ -3526,7 +3557,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 123 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 124 testes em 14 arquivos.
+Esperado: PASS, 124 testes em 14 arquivos. Se o caso real da Tarefa 11 já existir, são 125 testes em 15 arquivos.
 
 **Passo 5: Commit**
 
@@ -4578,7 +4609,7 @@ npm install
 npm run dev
 ```
 
-Abra http://127.0.0.1:3000. O servidor só escuta no próprio computador.
+Abra http://127.0.0.1:3000. O servidor só escuta no próprio computador. Rode sempre a partir da pasta do projeto: as migrações do banco são lidas de `server/db/migracoes`.
 
 ## Onde ficam os dados
 
@@ -4617,7 +4648,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 123 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 124 passando em 14 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
