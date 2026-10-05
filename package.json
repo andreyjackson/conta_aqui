@@ -5,7 +5,8 @@
   "scripts": {
     "build": "nuxt build",
     "dev": "nuxt dev --host 127.0.0.1",
-    "preview": "nuxt preview",
+    "preview": "NITRO_HOST=127.0.0.1 nuxt preview",
+    "start": "NITRO_HOST=127.0.0.1 node .output/server/index.mjs",
     "postinstall": "nuxt prepare",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -6,3 +6,8 @@ data/
 test-results/
 playwright-report/
 .DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
