@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 63 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 67 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -298,6 +298,8 @@ git commit -m "feat(fiscal): valores monetários em centavos"
 
 ### Tarefa 3: Validação de CPF e CNPJ e dados de teste
 
+Desde julho de 2026 a Receita emite CNPJ alfanumérico: 12 letras ou dígitos seguidos de 2 dígitos verificadores. O cálculo dos dígitos é o mesmo módulo 11, com cada caractere valendo seu código ASCII menos 48. O validador aceita os dois formatos. O CPF continua só numérico.
+
 Os dados de teste ficam num arquivo compartilhado por todos os testes. Os CPFs são fictícios, mas têm dígitos verificadores válidos. O arquivo já declara tipos das tarefas 6 e seguintes com `import type`. O Vitest ignora esses imports, então os testes rodam antes de esses arquivos existirem.
 
 **Arquivos:**
@@ -367,33 +369,57 @@ export function pagamento(
 ```ts
 import { describe, expect, it } from 'vitest'
 import { cnpjValido, cpfValido, documentoValido, formatarDocumento } from '../../shared/fiscal/documentos'
-import { CNPJ_EMPRESA, CPF_TITULAR } from './fixtures'
+import { CNPJ_EMPRESA, CPF_FILHA, CPF_FILHO, CPF_TITULAR } from './fixtures'
+
+// Exemplo oficial de CNPJ alfanumérico divulgado pela Receita Federal.
+const CNPJ_ALFANUMERICO = '12ABC34501DE35'
 
 describe('documentos', () => {
+  it('os dados de teste têm dígitos verificadores válidos', () => {
+    for (const cpf of [CPF_TITULAR, CPF_FILHA, CPF_FILHO]) expect(cpfValido(cpf)).toBe(true)
+    expect(cnpjValido(CNPJ_EMPRESA)).toBe(true)
+  })
+
   it('aceita CPF válido, com ou sem máscara', () => {
-    expect(cpfValido(CPF_TITULAR)).toBe(true)
     expect(cpfValido('529.982.247-25')).toBe(true)
   })
 
-  it('recusa CPF com dígito errado, tamanho errado ou repetido', () => {
+  it('recusa CPF com dígito errado, tamanho errado, repetido ou com lixo', () => {
     expect(cpfValido('52998224724')).toBe(false)
     expect(cpfValido('5299822472')).toBe(false)
     expect(cpfValido('11111111111')).toBe(false)
+    expect(cpfValido('52998224725abc')).toBe(false)
+    expect(cpfValido('')).toBe(false)
   })
 
-  it('valida CNPJ', () => {
-    expect(cnpjValido(CNPJ_EMPRESA)).toBe(true)
+  it('valida CNPJ numérico, inclusive com dígito verificador zero', () => {
+    expect(cnpjValido('11.222.333/0001-81')).toBe(true)
+    expect(cnpjValido('00000000000191')).toBe(true)
     expect(cnpjValido('11222333000180')).toBe(false)
+    expect(cnpjValido('00000000000000')).toBe(false)
   })
 
-  it('escolhe a validação pelo tamanho', () => {
+  it('valida CNPJ alfanumérico, com ou sem máscara e em minúsculas', () => {
+    expect(cnpjValido(CNPJ_ALFANUMERICO)).toBe(true)
+    expect(cnpjValido('12.abc.345/01de-35')).toBe(true)
+    expect(cnpjValido('12ABC34501DE36')).toBe(false)
+    // Os dois dígitos verificadores continuam numéricos.
+    expect(cnpjValido('12ABC34501DE3A')).toBe(false)
+  })
+
+  it('escolhe a validação pelo tamanho e recusa outros tamanhos', () => {
     expect(documentoValido(CPF_TITULAR)).toBe(true)
     expect(documentoValido(CNPJ_EMPRESA)).toBe(true)
+    expect(documentoValido(CNPJ_ALFANUMERICO)).toBe(true)
+    expect(documentoValido('123456789012')).toBe(false)
   })
 
-  it('formata CPF e CNPJ', () => {
+  it('formata CPF e CNPJ e devolve outros valores como vieram', () => {
     expect(formatarDocumento(CPF_TITULAR)).toBe('529.982.247-25')
     expect(formatarDocumento(CNPJ_EMPRESA)).toBe('11.222.333/0001-81')
+    expect(formatarDocumento('12abc34501de35')).toBe('12.ABC.345/01DE-35')
+    expect(formatarDocumento('529.982.247-25')).toBe('529.982.247-25')
+    expect(formatarDocumento('123')).toBe('123')
   })
 })
 ```
@@ -406,42 +432,50 @@ Esperado: FAIL, porque `shared/fiscal/documentos.ts` não existe.
 **Passo 4: Implementar**
 
 ```ts
-function somenteDigitos(valor: string): string {
-  return valor.replace(/\D/g, '')
+/**
+ * Tira a máscara (pontos, traços, barras e espaços) e põe letras em maiúsculas.
+ * Qualquer outro caractere continua lá, para a validação recusar.
+ */
+export function normalizarDocumento(valor: string): string {
+  return valor.replace(/[.\-/\s]/g, '').toUpperCase()
 }
 
+/** Módulo 11 da Receita. Cada caractere vale seu código ASCII menos 48: dígitos valem 0 a 9, letras de A=17 a Z=42. */
 function digitoVerificador(base: string, pesos: number[]): number {
-  const soma = base.split('').reduce((total, d, i) => total + Number(d) * pesos[i]!, 0)
+  const soma = [...base].reduce((total, c, i) => total + (c.charCodeAt(0) - 48) * pesos[i]!, 0)
   const resto = soma % 11
   return resto < 2 ? 0 : 11 - resto
 }
 
 export function cpfValido(valor: string): boolean {
-  const cpf = somenteDigitos(valor)
-  if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false
+  const cpf = normalizarDocumento(valor)
+  if (!/^\d{11}$/.test(cpf) || /^(\d)\1{10}$/.test(cpf)) return false
   const d1 = digitoVerificador(cpf.slice(0, 9), [10, 9, 8, 7, 6, 5, 4, 3, 2])
   const d2 = digitoVerificador(cpf.slice(0, 10), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2])
   return cpf.endsWith(`${d1}${d2}`)
 }
 
+/** Aceita o CNPJ numérico e o alfanumérico (emitido desde julho de 2026): 12 letras ou dígitos e 2 dígitos verificadores. */
 export function cnpjValido(valor: string): boolean {
-  const cnpj = somenteDigitos(valor)
-  if (cnpj.length !== 14 || /^(\d)\1{13}$/.test(cnpj)) return false
+  const cnpj = normalizarDocumento(valor)
+  if (!/^[0-9A-Z]{12}\d{2}$/.test(cnpj) || /^(.)\1{13}$/.test(cnpj)) return false
   const d1 = digitoVerificador(cnpj.slice(0, 12), [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2])
   const d2 = digitoVerificador(cnpj.slice(0, 13), [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2])
   return cnpj.endsWith(`${d1}${d2}`)
 }
 
 export function documentoValido(valor: string): boolean {
-  const digitos = somenteDigitos(valor)
-  return digitos.length === 11 ? cpfValido(digitos) : cnpjValido(digitos)
+  const documento = normalizarDocumento(valor)
+  if (documento.length === 11) return cpfValido(documento)
+  if (documento.length === 14) return cnpjValido(documento)
+  return false
 }
 
-/** "12345678909" -> "123.456.789-09"; "11222333000181" -> "11.222.333/0001-81" */
+/** "52998224725" -> "529.982.247-25"; "12abc34501de35" -> "12.ABC.345/01DE-35". Outros valores voltam como vieram. */
 export function formatarDocumento(valor: string): string {
-  const d = somenteDigitos(valor)
-  if (d.length === 11) return d.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4')
-  if (d.length === 14) return d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5')
+  const d = normalizarDocumento(valor)
+  if (/^\d{11}$/.test(d)) return d.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4')
+  if (/^[0-9A-Z]{12}\d{2}$/.test(d)) return d.replace(/(.{2})(.{3})(.{3})(.{4})(.{2})/, '$1.$2.$3/$4-$5')
   return valor
 }
 ```
@@ -449,7 +483,7 @@ export function formatarDocumento(valor: string): string {
 **Passo 5: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/documentos.test.ts`
-Esperado: PASS, 5 testes.
+Esperado: PASS, 7 testes.
 
 **Passo 6: Commit**
 
@@ -763,6 +797,13 @@ describe('esquemas de lançamento', () => {
     expect(doTipo(lista, 'rendimento_pj')).toHaveLength(2)
   })
 })
+
+describe('documentos nos lançamentos', () => {
+  it('aceita fonte pagadora com CNPJ alfanumérico', () => {
+    const comCnpjNovo = salario(50000, { fonte: { documento: '12ABC34501DE35', nome: 'Empresa Nova' } })
+    expect(lancamento.safeParse(comCnpjNovo).success).toBe(true)
+  })
+})
 ```
 
 **Passo 2: Rodar e ver falhar**
@@ -782,7 +823,7 @@ const centavos = z.number().int('Use centavos inteiros').nonnegative('O valor n�
 export const esquemaCpf = z.string().regex(/^\d{11}$/, 'CPF com 11 dígitos, só números').refine(cpfValido, 'CPF inválido')
 const documento = z
   .string()
-  .regex(/^(\d{11}|\d{14})$/, 'CPF (11 dígitos) ou CNPJ (14 dígitos), só números')
+  .regex(/^(\d{11}|[0-9A-Z]{12}\d{2})$/, 'CPF (11 dígitos) ou CNPJ (14 caracteres), sem pontuação')
   .refine(documentoValido, 'CPF ou CNPJ inválido')
 const parte = z.object({ documento, nome: z.string().trim().min(1, 'Informe o nome') })
 
@@ -930,7 +971,7 @@ export interface DeclaracaoEntrada {
 **Passo 5: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/lancamentos.test.ts`
-Esperado: PASS, 4 testes.
+Esperado: PASS, 5 testes.
 
 **Passo 6: Commit**
 
@@ -1892,6 +1933,20 @@ describe('conversões e resumo', () => {
     })
   })
 })
+
+describe('documento digitado no formulário', () => {
+  it('normaliza CNPJ alfanumérico digitado com máscara e em minúsculas', () => {
+    const objeto = montarLancamento(obterFormulario('rendimento_isento'), {
+      natureza: 'lucros_dividendos',
+      beneficiarioCpf: CPF_TITULAR,
+      'fonte.nome': 'Empresa Nova',
+      'fonte.documento': '12.abc.345/01de-35',
+      valor: '1000',
+    })
+    expect(objeto).toMatchObject({ fonte: { documento: '12ABC34501DE35' } })
+    expect(lancamento.safeParse(objeto).success).toBe(true)
+  })
+})
 ```
 
 **Passo 2: Rodar e ver falhar**
@@ -1903,6 +1958,7 @@ Esperado: FAIL, porque `shared/fiscal/formularios.ts` não existe.
 
 ```ts
 import { reais, type Centavos } from './dinheiro'
+import { normalizarDocumento } from './documentos'
 import type { Lancamento, TipoLancamento } from './lancamentos'
 import { NATUREZA } from './rotulos'
 
@@ -1928,7 +1984,7 @@ const opcoes = (...valores: string[]) => valores.map((valor) => ({ valor, rotulo
 const pessoa: CampoFormulario = { caminho: 'beneficiarioCpf', rotulo: 'De quem é', tipo: 'pessoa' }
 const fonte = (rotulo = 'Fonte pagadora'): CampoFormulario[] => [
   { caminho: 'fonte.nome', rotulo, tipo: 'texto' },
-  { caminho: 'fonte.documento', rotulo: `CNPJ ou CPF (${rotulo.toLowerCase()})`, tipo: 'documento', dica: 'Só números' },
+  { caminho: 'fonte.documento', rotulo: `CNPJ ou CPF (${rotulo.toLowerCase()})`, tipo: 'documento', dica: 'Com ou sem pontuação' },
 ]
 
 export const formularios: Formulario[] = [
@@ -1954,7 +2010,7 @@ export const formularios: Formulario[] = [
       { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes('trabalho', 'aluguel', 'outros') },
       pessoa,
       { caminho: 'pagador.nome', rotulo: 'Quem pagou', tipo: 'texto' },
-      { caminho: 'pagador.documento', rotulo: 'CPF de quem pagou', tipo: 'documento', dica: 'Só números' },
+      { caminho: 'pagador.documento', rotulo: 'CPF de quem pagou', tipo: 'documento', dica: 'Com ou sem pontuação' },
       { caminho: 'valor', rotulo: 'Total recebido no ano', tipo: 'dinheiro' },
       { caminho: 'despesasAluguel', rotulo: 'Despesas do aluguel pagas por você', tipo: 'dinheiro', dica: 'IPTU, condomínio e taxa da imobiliária. Zero se não for aluguel.' },
       { caminho: 'previdenciaOficial', rotulo: 'INSS pago como autônomo', tipo: 'dinheiro' },
@@ -1995,7 +2051,7 @@ export const formularios: Formulario[] = [
       },
       { ...pessoa, rotulo: 'Para quem foi o pagamento' },
       { caminho: 'prestador.nome', rotulo: 'Quem recebeu', tipo: 'texto' },
-      { caminho: 'prestador.documento', rotulo: 'CNPJ ou CPF de quem recebeu', tipo: 'documento', dica: 'Só números' },
+      { caminho: 'prestador.documento', rotulo: 'CNPJ ou CPF de quem recebeu', tipo: 'documento', dica: 'Com ou sem pontuação' },
       { caminho: 'valor', rotulo: 'Valor pago', tipo: 'dinheiro' },
       { caminho: 'reembolso', rotulo: 'Valor reembolsado', tipo: 'dinheiro', dica: 'Pelo plano de saúde ou empresa. Zero se não houve.' },
     ],
@@ -2051,6 +2107,7 @@ function converter(campo: CampoFormulario, bruto: string): unknown {
     case 'mes':
       return Number(texto)
     case 'documento':
+      return normalizarDocumento(texto)
     case 'pessoa':
       return texto.replace(/\D/g, '')
     default:
@@ -2106,7 +2163,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 52 testes em 9 arquivos.
+Esperado: PASS, 56 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -2932,7 +2989,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 63 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 64 testes em 14 arquivos.
+Esperado: PASS, 67 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 68 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -3499,7 +3556,7 @@ async function salvar() {
         inputmode="decimal"
         placeholder="0,00"
       >
-      <input v-else-if="campo.tipo === 'documento'" v-model="valores[campo.caminho]" inputmode="numeric" required>
+      <input v-else-if="campo.tipo === 'documento'" v-model="valores[campo.caminho]" autocapitalize="characters" required>
       <input v-else v-model="valores[campo.caminho]" required>
       <small v-if="campo.dica">{{ campo.dica }}</small>
     </label>
@@ -4002,7 +4059,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 63 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 67 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
