@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 130 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 131 testes unitários passando, nenhum erro de tipos, 3 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -134,8 +134,8 @@ export default defineNuxtConfig({
 ```json
 {
   "extends": "./.nuxt/tsconfig.server.json",
-  "compilerOptions": { "noEmit": true },
-  "include": ["tests/fiscal/**/*.ts", "tests/server/**/*.ts"]
+  "compilerOptions": { "noEmit": true, "lib": ["ESNext", "DOM"] },
+  "include": ["tests/fiscal/**/*.ts", "tests/server/**/*.ts", "tests/e2e/**/*.ts", "playwright.config.ts"]
 }
 ```
 
@@ -220,7 +220,7 @@ A função `percentual` faz a conta em inteiros. Em ponto flutuante, algumas mul
 
 ```ts
 import { describe, expect, it } from 'vitest'
-import { formatarReais, percentual, reais, somar } from '../../shared/fiscal/dinheiro'
+import { descreverSaldo, formatarReais, percentual, reais, somar } from '../../shared/fiscal/dinheiro'
 
 describe('dinheiro', () => {
   it('converte reais para centavos sem erro de ponto flutuante', () => {
@@ -251,6 +251,12 @@ describe('dinheiro', () => {
   it('formata em reais no padrão brasileiro', () => {
     expect(formatarReais(123456)).toBe('R$\u00a01.234,56')
     expect(formatarReais(5)).toBe('R$\u00a00,05')
+  })
+
+  it('descreve o saldo, inclusive o zero', () => {
+    expect(descreverSaldo(reais(150))).toBe('A pagar R$\u00a0150,00')
+    expect(descreverSaldo(reais(-150))).toBe('A restituir R$\u00a0150,00')
+    expect(descreverSaldo(0)).toBe('Nada a pagar nem a restituir')
   })
 })
 ```
@@ -294,12 +300,18 @@ const formatador = new Intl.NumberFormat('pt-BR', { style: 'currency', currency:
 export function formatarReais(valor: Centavos): string {
   return formatador.format(valor / 100)
 }
+
+/** Saldo da declaração em palavras: positivo é imposto a pagar, negativo é restituição. */
+export function descreverSaldo(saldo: Centavos): string {
+  if (saldo === 0) return 'Nada a pagar nem a restituir'
+  return `${saldo > 0 ? 'A pagar' : 'A restituir'} ${formatarReais(Math.abs(saldo))}`
+}
 ```
 
 **Passo 4: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/dinheiro.test.ts`
-Esperado: PASS, 6 testes.
+Esperado: PASS, 7 testes.
 
 **Passo 5: Commit**
 
@@ -2242,7 +2254,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
         { rotulo: 'Imposto devido', valor: r(escolhido.impostoDevido) },
         { rotulo: 'Imposto já pago', valor: r(calculo.totais.impostoPago) },
         {
-          rotulo: escolhido.saldo >= 0 ? 'Imposto a pagar' : 'Imposto a restituir',
+          rotulo: escolhido.saldo > 0 ? 'Imposto a pagar' : escolhido.saldo < 0 ? 'Imposto a restituir' : 'Imposto a pagar ou restituir',
           valor: r(Math.abs(escolhido.saldo)),
         },
         { rotulo: `Total de bens em 31/12/${entrada.anoCalendario}`, valor: r(somar(entrada.bens.map((b) => b.saldoAtual))) },
@@ -2289,7 +2301,7 @@ export type { FichaRoteiro, ItemRoteiro, CampoRoteiro } from './roteiro'
 export type { Lancamento, TipoLancamento, LancamentoDo } from './lancamentos'
 export { lancamento as esquemaLancamento } from './lancamentos'
 export { anosSuportados } from './regras'
-export { formatarReais, reais } from './dinheiro'
+export { descreverSaldo, formatarReais, reais } from './dinheiro'
 export { formatarDocumento, cpfValido } from './documentos'
 ```
 
@@ -2700,7 +2712,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 112 testes em 9 arquivos.
+Esperado: PASS, 113 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -3678,7 +3690,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 129 testes em 14 arquivos. Se o caso real da Tarefa 11 já existir, são 130 testes em 15 arquivos. A Tarefa 17 acrescenta mais 1.
+Esperado: PASS, 130 testes em 14 arquivos. Se o caso real da Tarefa 11 já existir, são 131 testes em 15 arquivos. A Tarefa 17 acrescenta mais 1.
 
 **Passo 5: Commit**
 
@@ -4138,14 +4150,14 @@ git commit -m "feat(ui): layout, estilos e utilitários"
 
 ```vue
 <script setup lang="ts">
-import { anosSuportados, formatarDocumento, formatarReais } from '~~/shared/fiscal'
+import { anosSuportados, descreverSaldo, formatarDocumento } from '~~/shared/fiscal'
 import { STATUS_DECLARACAO } from '~~/shared/fiscal/rotulos'
 
 const { data: painel, refresh: atualizarPainel } = await useFetch('/api/declaracoes')
 const { data: pessoas, refresh: atualizarPessoas } = await useFetch('/api/pessoas')
 
 const novaPessoa = reactive({ nome: '', cpf: '', dataNascimento: '' })
-const novaDeclaracao = reactive({ pessoaId: 0, anoCalendario: anosSuportados.at(-1)! })
+const novaDeclaracao = reactive({ pessoaId: null as number | null, anoCalendario: anosSuportados.at(-1)! })
 const erroPessoa = ref('')
 const erroDeclaracao = ref('')
 
@@ -4162,6 +4174,10 @@ async function cadastrarPessoa() {
 
 async function criarDeclaracao() {
   erroDeclaracao.value = ''
+  if (novaDeclaracao.pessoaId === null) {
+    erroDeclaracao.value = 'Escolha o titular.'
+    return
+  }
   try {
     const criada = await enviar<{ id: number }>('/api/declaracoes', 'POST', novaDeclaracao)
     await atualizarPainel()
@@ -4187,9 +4203,7 @@ async function criarDeclaracao() {
           <td><NuxtLink :to="`/declaracoes/${d.id}`">{{ d.titular }}</NuxtLink></td>
           <td>{{ d.anoCalendario }}</td>
           <td>{{ STATUS_DECLARACAO[d.status] }}</td>
-          <td class="valor">
-            {{ d.saldo > 0 ? 'Pagar' : 'Restituir' }} {{ formatarReais(Math.abs(d.saldo)) }}
-          </td>
+          <td class="valor">{{ descreverSaldo(d.saldo) }}</td>
           <td>{{ d.bloqueantes ? `${d.bloqueantes} bloqueante(s)` : 'Nenhuma' }}</td>
         </tr>
       </tbody>
@@ -4201,7 +4215,7 @@ async function criarDeclaracao() {
     <form class="grade" @submit.prevent="criarDeclaracao">
       <label>Titular
         <select v-model.number="novaDeclaracao.pessoaId" required>
-          <option :value="0" disabled>Escolha</option>
+          <option :value="null" disabled>Escolha</option>
           <option v-for="p in pessoas" :key="p.id" :value="p.id">{{ p.nome }}</option>
         </select>
       </label>
@@ -4279,6 +4293,7 @@ const emit = defineEmits<{ salvo: [] }>()
 
 const valores = ref<Record<string, string>>({})
 const erro = ref('')
+const enviando = ref(false)
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
 
 function limpar() {
@@ -4296,18 +4311,23 @@ function limpar() {
 watch(() => props.formulario, limpar, { immediate: true })
 
 async function salvar() {
+  // Evita salvar duas vezes com clique duplo, o que dobraria uma dedução.
+  if (enviando.value) return
   erro.value = ''
   const invalidos = camposInvalidos(props.formulario, valores.value)
   if (invalidos.length > 0) {
     erro.value = `Valor inválido em: ${invalidos.join(', ')}. Use o formato 1.234,56.`
     return
   }
+  enviando.value = true
   try {
     await enviar(`/api/declaracoes/${props.declaracaoId}/lancamentos`, 'POST', montarLancamento(props.formulario, valores.value))
     limpar()
     emit('salvo')
   } catch (e) {
     erro.value = mensagemDeErro(e)
+  } finally {
+    enviando.value = false
   }
 }
 </script>
@@ -4341,7 +4361,7 @@ async function salvar() {
       <input v-else v-model="valores[campo.caminho]" required>
       <small v-if="campo.dica">{{ campo.dica }}</small>
     </label>
-    <button type="submit">Salvar lançamento</button>
+    <button type="submit" :disabled="enviando">Salvar lançamento</button>
     <p v-if="erro" class="erro" style="grid-column: 1 / -1">{{ erro }}</p>
   </form>
 </template>
@@ -4360,36 +4380,57 @@ import { PARENTESCO, STATUS_DECLARACAO } from '~~/shared/fiscal/rotulos'
 
 const id = Number(useRoute().params.id)
 const base = `/api/declaracoes/${id}`
-const { data: declaracao, refresh } = await useFetch<DeclaracaoCompleta>(base)
+const { data: declaracao, refresh, error } = await useFetch<DeclaracaoCompleta>(base)
+if (error.value) {
+  throw createError({
+    statusCode: error.value.statusCode ?? 404,
+    message: (error.value.data as { message?: string } | undefined)?.message ?? 'Declaração não encontrada.',
+    fatal: true,
+  })
+}
 const { data: pessoas } = await useFetch('/api/pessoas')
-const erro = ref('')
 
-async function chamar(acao: () => Promise<unknown>) {
-  erro.value = ''
+// Cada seção mostra o próprio erro, perto do formulário que o causou.
+const erros = reactive({ status: '', dependentes: '', lancamentos: '', bens: '' })
+const ocupado = ref(false)
+
+async function chamar(secao: keyof typeof erros, acao: () => Promise<unknown>) {
+  if (ocupado.value) return
+  ocupado.value = true
+  erros[secao] = ''
   try {
     await acao()
     await refresh()
   } catch (e) {
-    erro.value = mensagemDeErro(e)
+    erros[secao] = mensagemDeErro(e)
+  } finally {
+    ocupado.value = false
   }
 }
+
+const confirmarRemocao = (oQue: string) => confirm(`Remover ${oQue}?`)
 
 // Status
 const status = computed({
   get: () => declaracao.value?.status ?? 'rascunho',
-  set: (novo) => chamar(() => enviar(base, 'PATCH', { status: novo })),
+  set: (novo) => chamar('status', () => enviar(base, 'PATCH', { status: novo })),
 })
 
 // Dependentes
-const novoDependente = reactive({ pessoaId: 0, parentesco: 'filho_ate_21' as keyof typeof PARENTESCO })
+const novoDependente = reactive({ pessoaId: null as number | null, parentesco: 'filho_ate_21' as keyof typeof PARENTESCO })
 const candidatos = computed(() => {
   const ocupados = new Set([declaracao.value?.pessoaId, ...(declaracao.value?.dependentes.map((d) => d.pessoa.id) ?? [])])
   return (pessoas.value ?? []).filter((p) => !ocupados.has(p.id))
 })
 const adicionarDependente = () =>
-  chamar(() => enviar(`${base}/dependentes`, 'POST', novoDependente))
-const removerDependente = (depId: number) =>
-  chamar(() => enviar(`${base}/dependentes/${depId}`, 'DELETE'))
+  chamar('dependentes', async () => {
+    if (novoDependente.pessoaId === null) throw new Error('Escolha a pessoa.')
+    await enviar(`${base}/dependentes`, 'POST', novoDependente)
+    novoDependente.pessoaId = null
+  })
+const removerDependente = (depId: number, nome: string) => {
+  if (confirmarRemocao(`${nome} dos dependentes`)) chamar('dependentes', () => enviar(`${base}/dependentes/${depId}`, 'DELETE'))
+}
 
 // Lançamentos
 const tipoNovo = ref(formularios[0]!.tipo)
@@ -4397,8 +4438,9 @@ const formularioNovo = computed(() => formularios.find((f) => f.tipo === tipoNov
 const pessoasDaDeclaracao = computed(() =>
   declaracao.value ? [declaracao.value.titular, ...declaracao.value.dependentes.map((d) => d.pessoa)] : [],
 )
-const removerLancamento = (lancId: number) =>
-  chamar(() => enviar(`${base}/lancamentos/${lancId}`, 'DELETE'))
+const removerLancamento = (lancId: number, titulo: string) => {
+  if (confirmarRemocao(`o lançamento "${titulo}"`)) chamar('lancamentos', () => enviar(`${base}/lancamentos/${lancId}`, 'DELETE'))
+}
 
 // Bens
 const novoBem = reactive({ grupo: '', codigo: '', descricao: '', saldoAnterior: '', saldoAtual: '' })
@@ -4406,6 +4448,7 @@ const saldosEditados = reactive<Record<number, string>>({})
 function saldo(texto: string): number {
   const centavos = textoParaCentavos(texto)
   if (Number.isNaN(centavos)) throw new Error(`Saldo inválido: "${texto}". Use o formato 1.234,56.`)
+  if (centavos < 0) throw new Error('O saldo de um bem não pode ser negativo.')
   return centavos
 }
 const corpoBem = (b: typeof novoBem) => ({
@@ -4414,17 +4457,20 @@ const corpoBem = (b: typeof novoBem) => ({
   saldoAtual: saldo(b.saldoAtual),
 })
 const adicionarBem = () =>
-  chamar(async () => {
+  chamar('bens', async () => {
     await enviar(`${base}/bens`, 'POST', corpoBem(novoBem))
     Object.assign(novoBem, { grupo: '', codigo: '', descricao: '', saldoAnterior: '', saldoAtual: '' })
   })
 function salvarSaldo(bem: DeclaracaoCompleta['bens'][number]) {
-  return chamar(() => {
+  return chamar('bens', async () => {
     const saldoAtual = saldo(saldosEditados[bem.id] ?? centavosParaTexto(bem.saldoAtual))
-    return enviar(`${base}/bens/${bem.id}`, 'PUT', { ...bem, saldoAtual })
+    await enviar(`${base}/bens/${bem.id}`, 'PUT', { ...bem, saldoAtual })
+    delete saldosEditados[bem.id]
   })
 }
-const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}`, 'DELETE'))
+const removerBem = (bemId: number, descricao: string) => {
+  if (confirmarRemocao(`o bem "${descricao}"`)) chamar('bens', () => enviar(`${base}/bens/${bemId}`, 'DELETE'))
+}
 </script>
 
 <template>
@@ -4440,7 +4486,7 @@ const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}
       </label>
       <NuxtLink class="botao" :to="`/declaracoes/${id}/resultado`">Ver resultado e roteiro</NuxtLink>
     </div>
-    <p v-if="erro" class="erro">{{ erro }}</p>
+    <p v-if="erros.status" class="erro">{{ erros.status }}</p>
 
     <section class="cartao">
       <h2>Dependentes</h2>
@@ -4449,14 +4495,18 @@ const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}
           <tr v-for="d in declaracao.dependentes" :key="d.id">
             <td>{{ d.pessoa.nome }}</td>
             <td>{{ PARENTESCO[d.parentesco] }}</td>
-            <td class="valor"><button class="secundario" @click="removerDependente(d.id)">Remover</button></td>
+            <td class="valor">
+              <button class="secundario" :aria-label="`Remover ${d.pessoa.nome} dos dependentes`" :disabled="ocupado" @click="removerDependente(d.id, d.pessoa.nome)">
+                Remover
+              </button>
+            </td>
           </tr>
         </tbody>
       </table>
       <form v-if="candidatos.length" class="grade" @submit.prevent="adicionarDependente">
         <label>Pessoa
           <select v-model.number="novoDependente.pessoaId" required>
-            <option :value="0" disabled>Escolha</option>
+            <option :value="null" disabled>Escolha</option>
             <option v-for="p in candidatos" :key="p.id" :value="p.id">{{ p.nome }}</option>
           </select>
         </label>
@@ -4465,8 +4515,9 @@ const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}
             <option v-for="(rotulo, valor) in PARENTESCO" :key="valor" :value="valor">{{ rotulo }}</option>
           </select>
         </label>
-        <button type="submit">Adicionar dependente</button>
+        <button type="submit" :disabled="ocupado">Adicionar dependente</button>
       </form>
+      <p v-if="erros.dependentes" class="erro">{{ erros.dependentes }}</p>
     </section>
 
     <section class="cartao">
@@ -4479,10 +4530,20 @@ const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}
               <span class="suave">{{ resumirLancamento(l.dados).detalhe }}</span>
             </td>
             <td class="valor">{{ formatarReais(resumirLancamento(l.dados).valor) }}</td>
-            <td class="valor"><button class="secundario" @click="removerLancamento(l.id)">Remover</button></td>
+            <td class="valor">
+              <button
+                class="secundario"
+                :aria-label="`Remover ${resumirLancamento(l.dados).detalhe}`"
+                :disabled="ocupado"
+                @click="removerLancamento(l.id, resumirLancamento(l.dados).detalhe)"
+              >
+                Remover
+              </button>
+            </td>
           </tr>
         </tbody>
       </table>
+      <p v-if="erros.lancamentos" class="erro">{{ erros.lancamentos }}</p>
       <h3>Novo lançamento</h3>
       <label>Documento
         <select v-model="tipoNovo">
@@ -4515,14 +4576,19 @@ const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}
             <td class="valor">
               <input
                 :value="saldosEditados[b.id] ?? centavosParaTexto(b.saldoAtual)"
+                :aria-label="`Saldo de ${b.descricao} em 31/12/${declaracao.anoCalendario}`"
                 inputmode="decimal"
                 size="10"
                 @input="saldosEditados[b.id] = ($event.target as HTMLInputElement).value"
               >
             </td>
             <td class="valor linha">
-              <button class="secundario" @click="salvarSaldo(b)">Salvar</button>
-              <button class="secundario" @click="removerBem(b.id)">Remover</button>
+              <button class="secundario" :aria-label="`Salvar saldo de ${b.descricao}`" :disabled="ocupado" @click="salvarSaldo(b)">
+                {{ saldosEditados[b.id] === undefined ? 'Salvar' : 'Salvar alteração' }}
+              </button>
+              <button class="secundario" :aria-label="`Remover ${b.descricao}`" :disabled="ocupado" @click="removerBem(b.id, b.descricao)">
+                Remover
+              </button>
             </td>
           </tr>
         </tbody>
@@ -4533,8 +4599,9 @@ const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}
         <label>Descrição <input v-model="novoBem.descricao" required></label>
         <label>Saldo em 31/12/{{ declaracao.anoCalendario - 1 }} <input v-model="novoBem.saldoAnterior" inputmode="decimal" placeholder="0,00"></label>
         <label>Saldo em 31/12/{{ declaracao.anoCalendario }} <input v-model="novoBem.saldoAtual" inputmode="decimal" placeholder="0,00"></label>
-        <button type="submit">Adicionar bem</button>
+        <button type="submit" :disabled="ocupado">Adicionar bem</button>
       </form>
+      <p v-if="erros.bens" class="erro">{{ erros.bens }}</p>
     </section>
   </template>
 </template>
@@ -4560,16 +4627,23 @@ git commit -m "feat(ui): página da declaração com formulários guiados"
 ### Tarefa 21: Resultado e roteiro
 
 **Arquivos:**
-- Criar: `app/pages/declaracoes/[id]/resultado.vue`
+- Criar: `app/pages/declaracoes/[id]/resultado.vue`, `app/error.vue`
 
 **Passo 1: Implementar**
 
 ```vue
 <script setup lang="ts">
-import { formatarReais } from '~~/shared/fiscal'
+import { descreverSaldo, formatarReais } from '~~/shared/fiscal'
 
 const id = Number(useRoute().params.id)
-const { data: analise } = await useFetch(`/api/declaracoes/${id}/analise`)
+const { data: analise, error } = await useFetch(`/api/declaracoes/${id}/analise`)
+if (error.value) {
+  throw createError({
+    statusCode: error.value.statusCode ?? 404,
+    message: (error.value.data as { message?: string } | undefined)?.message ?? 'Declaração não encontrada.',
+    fatal: true,
+  })
+}
 
 const linhas = [
   { rotulo: 'Base de cálculo', campo: 'baseCalculo' },
@@ -4588,7 +4662,6 @@ const deducoes = [
   { rotulo: 'Total', campo: 'total' },
 ] as const
 
-const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${formatarReais(Math.abs(valor))}`
 </script>
 
 <template>
@@ -4606,10 +4679,11 @@ const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${for
 
     <section class="cartao">
       <h2>Comparação dos modelos</h2>
-      <p>
+      <p v-if="analise.calculo.economia > 0">
         O modelo <strong>{{ analise.calculo.recomendado }}</strong> é o melhor para esta declaração
         e economiza {{ formatarReais(analise.calculo.economia) }}.
       </p>
+      <p v-else>Os dois modelos dão o mesmo imposto. O simplificado é mais fácil de preencher.</p>
       <table>
         <thead>
           <tr>
@@ -4641,8 +4715,8 @@ const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${for
           </tr>
           <tr>
             <td><strong>Resultado</strong></td>
-            <td class="valor"><strong>{{ saldo(analise.calculo.completo.saldo) }}</strong></td>
-            <td class="valor"><strong>{{ saldo(analise.calculo.simplificado.saldo) }}</strong></td>
+            <td class="valor"><strong>{{ descreverSaldo(analise.calculo.completo.saldo) }}</strong></td>
+            <td class="valor"><strong>{{ descreverSaldo(analise.calculo.simplificado.saldo) }}</strong></td>
           </tr>
         </tbody>
       </table>
@@ -4676,6 +4750,24 @@ const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${for
 </template>
 ```
 
+`app/error.vue` mostra uma página clara quando a declaração não existe, com um botão de volta ao painel:
+
+```vue
+<script setup lang="ts">
+import type { NuxtError } from '#app'
+
+defineProps<{ error: NuxtError }>()
+</script>
+
+<template>
+  <main>
+    <h1>{{ error.statusCode === 404 ? 'Não encontrado' : 'Algo deu errado' }}</h1>
+    <p>{{ error.message }}</p>
+    <button type="button" @click="clearError({ redirect: '/' })">Voltar ao painel</button>
+  </main>
+</template>
+```
+
 **Passo 2: Conferir**
 
 Rode `npm run typecheck` e depois abra o resultado da declaração criada na tarefa anterior.
@@ -4684,7 +4776,7 @@ Esperado: nenhum erro de tipos. A página mostra os alertas, a comparação com 
 **Passo 3: Commit**
 
 ```bash
-git add "app/pages/declaracoes/[id]/resultado.vue"
+git add "app/pages/declaracoes/[id]/resultado.vue" app/error.vue
 git commit -m "feat(ui): resultado com comparação, alertas e roteiro"
 ```
 
@@ -4728,7 +4820,9 @@ import { expect, test, type Page } from '@playwright/test'
 // Só interaja depois que o Vue assumir a página, senão o que foi digitado se perde.
 async function abrir(page: Page, caminho: string) {
   await page.goto(caminho)
-  await page.waitForFunction(() => (window as any).useNuxtApp?.().isHydrating === false)
+  await page.waitForFunction(
+    () => (window as unknown as { useNuxtApp?: () => { isHydrating: boolean } }).useNuxtApp?.().isHydrating === false,
+  )
 }
 
 test('cadastra a titular, lança o informe e vê a restituição', async ({ page }) => {
@@ -4771,6 +4865,47 @@ test('mostra a mensagem da API quando o CPF é inválido', async ({ page }) => {
   await page.getByRole('button', { name: 'Cadastrar pessoa' }).click()
   await expect(page.getByText('CPF inválido')).toBeVisible()
 })
+
+test('dependente, bem com erro perto do formulário, remoção e página de erro', async ({ page }) => {
+  await abrir(page, '/')
+  for (const [nome, cpf, nascimento] of [['Carlos Teste', '123.456.789-09', '1980-05-05'], ['Bia Teste', '111.444.777-35', '2012-01-01']]) {
+    await page.getByLabel('Nome').fill(nome!)
+    await page.getByLabel('CPF').fill(cpf!)
+    await page.getByLabel('Data de nascimento').fill(nascimento!)
+    await page.getByRole('button', { name: 'Cadastrar pessoa' }).click()
+    await expect(page.getByText(`${nome}, CPF`)).toBeVisible()
+  }
+
+  await page.getByRole('button', { name: 'Criar declaração' }).click()
+  await expect(page.getByText('Escolha o titular.')).toBeVisible()
+
+  await page.getByLabel('Titular').selectOption({ label: 'Carlos Teste' })
+  await page.getByLabel('Ano-calendário').selectOption('2025')
+  await page.getByRole('button', { name: 'Criar declaração' }).click()
+  await expect(page.getByRole('heading', { name: 'Carlos Teste, ano-calendário 2025' })).toBeVisible()
+
+  await page.getByRole('combobox', { name: 'Pessoa', exact: true }).selectOption({ label: 'Bia Teste' })
+  await page.getByRole('button', { name: 'Adicionar dependente' }).click()
+  await expect(page.getByRole('cell', { name: 'Bia Teste', exact: true })).toBeVisible()
+
+  await page.getByLabel('Grupo').fill('1')
+  await page.getByLabel('Código').fill('01')
+  await page.getByLabel('Descrição').fill('Conta corrente')
+  await page.getByRole('button', { name: 'Adicionar bem' }).click()
+  await expect(page.locator('section', { hasText: 'Bens e direitos' }).getByText('Grupo com 2 dígitos')).toBeVisible()
+
+  await page.getByLabel('Grupo').fill('06')
+  await page.getByRole('button', { name: 'Adicionar bem' }).click()
+  await expect(page.getByRole('cell', { name: /^Conta corrente/ })).toBeVisible()
+
+  page.on('dialog', (dialogo) => dialogo.accept())
+  await page.getByRole('button', { name: 'Remover Conta corrente' }).click()
+  await expect(page.getByRole('cell', { name: /^Conta corrente/ })).toHaveCount(0)
+
+  await abrir(page, '/declaracoes/999')
+  await expect(page.getByRole('heading', { name: 'Não encontrado' })).toBeVisible()
+  await expect(page.getByText('Declaração 999 não encontrada.')).toBeVisible()
+})
 ```
 
 **Passo 3: Instalar o navegador e rodar**
@@ -4780,7 +4915,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-Esperado: `2 passed`.
+Esperado: `3 passed`.
 
 **Passo 4: Commit**
 
@@ -4906,7 +5041,7 @@ Tudo fica num arquivo no seu computador: `data/conta-aqui.sqlite`. A pasta `data
 O servidor só escuta em 127.0.0.1 e recusa pedidos com outro endereço ou escritas vindas de outros sites. Assim, uma página maliciosa aberta no navegador não consegue ler nem alterar os dados.
 
 - **Backup:** use o link "Baixar backup" no painel. Ele gera uma cópia com a data no nome. Guarde em local seguro.
-- **Restaurar:** pare o app, copie o arquivo de backup para `data/conta-aqui.sqlite` e inicie de novo.
+- **Restaurar:** pare o app e apague `data/conta-aqui.sqlite-wal` e `data/conta-aqui.sqlite-shm`, se existirem. Depois copie o arquivo de backup para `data/conta-aqui.sqlite` e inicie de novo. Sem apagar esses dois arquivos, o SQLite pode misturar dados antigos com o backup.
 - **Outro arquivo de banco:** a variável `CONTA_AQUI_DB` troca o caminho, como o teste no navegador faz.
 
 ```bash
@@ -5010,9 +5145,9 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 130 passando em 15 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 131 passando em 15 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
-| Ponta a ponta | 2 passando |
+| Ponta a ponta | 3 passando |
 | Build | `Build complete!` |
 
 **Passo 3: Conferir que o servidor de produção só atende este computador**
