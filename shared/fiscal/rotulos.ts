@@ -1,7 +1,7 @@
 import type { Parentesco } from './entrada'
 
 export const PARENTESCO: Record<Parentesco, string> = {
-  conjuge: 'Cônjuge ou companheiro(a)',
+  conjuge: 'Cônjuge ou companheiro(a) (escolha a opção certa no programa)',
   filho_ate_21: 'Filho(a) ou enteado(a) até 21 anos',
   filho_universitario_ate_24: 'Filho(a) ou enteado(a) universitário(a) até 24 anos',
   filho_incapaz: 'Filho(a) ou enteado(a) incapacitado(a) para o trabalho',
@@ -28,7 +28,7 @@ export const NATUREZA: Record<string, string> = {
   fisioterapeuta: 'Fisioterapeutas',
   hospital_clinica_laboratorio: 'Hospitais, clínicas e laboratórios',
   plano_saude: 'Planos de saúde',
-  outros_saude: 'Outras despesas de saúde',
+  outros_saude: 'Outra despesa de saúde (escolha o código mais próximo)',
   instrucao: 'Instrução (educação)',
   previdencia_privada_pgbl: 'Previdência complementar (PGBL)',
   pensao_alimenticia: 'Pensão alimentícia judicial',
