@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 69 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 78 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -781,7 +781,7 @@ git commit -m "feat(fiscal): imposto pela tabela progressiva"
 
 ### Tarefa 6: Esquemas de lançamento e entrada do motor
 
-Cada informe ou recibo vira um lançamento. O tipo do lançamento define os campos, e o Zod valida tudo. A entrada do motor junta titular, dependentes, lançamentos e bens.
+Cada informe ou recibo vira um lançamento. O tipo do lançamento define os campos, e o Zod valida tudo. O arquivo liga as mensagens padrão do Zod em português do Brasil, valida datas que existem no calendário e limita o tamanho dos textos. A entrada do motor junta titular, dependentes, lançamentos e bens.
 
 **Arquivos:**
 - Criar: `shared/fiscal/lancamentos.ts`, `shared/fiscal/entrada.ts`
@@ -791,12 +791,33 @@ Cada informe ou recibo vira um lançamento. O tipo do lançamento define os camp
 
 ```ts
 import { describe, expect, it } from 'vitest'
-import { doTipo, lancamento } from '../../shared/fiscal/lancamentos'
-import { pagamento, salario } from './fixtures'
+import { reais } from '../../shared/fiscal/dinheiro'
+import { doTipo, esquemaData, lancamento, type Lancamento } from '../../shared/fiscal/lancamentos'
+import { CNPJ_EMPRESA, CPF_FILHA, CPF_TITULAR, pagamento, salario } from './fixtures'
+
+const fonte = { documento: CNPJ_EMPRESA, nome: 'Fonte Exemplo' }
+
+// Um exemplo válido de cada tipo de lançamento.
+const amostras: Lancamento[] = [
+  salario(50000),
+  {
+    tipo: 'rendimento_pf', natureza: 'aluguel', beneficiarioCpf: CPF_TITULAR,
+    pagador: { documento: CPF_FILHA, nome: 'Inquilina' },
+    valor: reais(12000), despesasAluguel: reais(1000), previdenciaOficial: 0, carneLeaoPago: 0,
+  },
+  { tipo: 'rendimento_isento', natureza: 'lucros_dividendos', beneficiarioCpf: CPF_TITULAR, fonte, valor: reais(1000) },
+  { tipo: 'rendimento_exclusivo', natureza: 'plr', beneficiarioCpf: CPF_TITULAR, fonte, valor: reais(1000), impostoRetido: reais(75) },
+  pagamento('medico', 300),
+  { tipo: 'renda_variavel', mes: 3, mercado: 'comum', resultado: reais(-500), impostoPago: 0 },
+  {
+    tipo: 'ganho_capital', descricao: 'Venda do carro', dataAlienacao: '2025-05-10',
+    valorAlienacao: reais(80000), custoAquisicao: reais(60000), impostoPago: 0,
+  },
+]
 
 describe('esquemas de lançamento', () => {
-  it('aceita um informe de rendimentos completo', () => {
-    expect(lancamento.safeParse(salario(50000)).success).toBe(true)
+  it.each(amostras.map((a) => [a.tipo, a] as const))('aceita um exemplo válido de %s', (_, amostra) => {
+    expect(lancamento.safeParse(amostra).success).toBe(true)
   })
 
   it('recusa CPF inválido, valor negativo e centavos quebrados', () => {
@@ -805,20 +826,39 @@ describe('esquemas de lançamento', () => {
     expect(lancamento.safeParse(salario(50000, { impostoRetido: 10.5 })).success).toBe(false)
   })
 
-  it('recusa tipo desconhecido', () => {
-    expect(lancamento.safeParse({ tipo: 'outra_coisa' }).success).toBe(false)
+  it('aceita fonte pagadora com CNPJ alfanumérico', () => {
+    const comCnpjNovo = salario(50000, { fonte: { documento: '12ABC34501DE35', nome: 'Empresa Nova' } })
+    expect(lancamento.safeParse(comCnpjNovo).success).toBe(true)
+  })
+
+  it('recusa nome longo demais', () => {
+    const resultado = lancamento.safeParse(salario(50000, { fonte: { documento: CNPJ_EMPRESA, nome: 'x'.repeat(151) } }))
+    expect(resultado.error?.issues[0]?.message).toBe('Use no máximo 150 caracteres')
+  })
+
+  it('recusa tipo desconhecido com mensagem em português', () => {
+    const resultado = lancamento.safeParse({ tipo: 'outra_coisa' })
+    expect(resultado.success).toBe(false)
+    expect(resultado.error?.issues[0]?.message).toMatch(/inválid/i)
   })
 
   it('filtra lançamentos por tipo', () => {
     const lista = [salario(1000), pagamento('medico', 100), salario(2000)]
     expect(doTipo(lista, 'rendimento_pj')).toHaveLength(2)
+    expect(doTipo(lista, 'ganho_capital')).toEqual([])
   })
 })
 
-describe('documentos nos lançamentos', () => {
-  it('aceita fonte pagadora com CNPJ alfanumérico', () => {
-    const comCnpjNovo = salario(50000, { fonte: { documento: '12ABC34501DE35', nome: 'Empresa Nova' } })
-    expect(lancamento.safeParse(comCnpjNovo).success).toBe(true)
+describe('esquemaData', () => {
+  it('aceita datas que existem', () => {
+    expect(esquemaData.safeParse('2024-02-29').success).toBe(true)
+  })
+
+  it('recusa datas inexistentes sem lançar exceção', () => {
+    expect(esquemaData.safeParse('2025-02-30').success).toBe(false)
+    expect(esquemaData.safeParse('2025-13-45').success).toBe(false)
+    expect(esquemaData.safeParse('2025-99-99').success).toBe(false)
+    expect(esquemaData.safeParse('10/05/2025').error?.issues[0]?.message).toBe('Data no formato AAAA-MM-DD')
   })
 })
 ```
@@ -836,13 +876,29 @@ Esperado: FAIL, porque `shared/fiscal/lancamentos.ts` não existe.
 import { z } from 'zod'
 import { cpfValido, documentoValido } from './documentos'
 
+// Mensagens padrão do Zod em português do Brasil, para os campos sem mensagem própria.
+z.config(z.locales.ptBR())
+
 const centavos = z.number().int('Use centavos inteiros').nonnegative('O valor não pode ser negativo')
 export const esquemaCpf = z.string().regex(/^\d{11}$/, 'CPF com 11 dígitos, só números').refine(cpfValido, 'CPF inválido')
 const documento = z
   .string()
   .regex(/^(\d{11}|[0-9A-Z]{12}\d{2})$/, 'CPF (11 dígitos) ou CNPJ (14 caracteres), sem pontuação')
   .refine(documentoValido, 'CPF ou CNPJ inválido')
-const parte = z.object({ documento, nome: z.string().trim().min(1, 'Informe o nome') })
+
+/** Data AAAA-MM-DD que existe no calendário (recusa 2025-02-30). */
+export const esquemaData = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Data no formato AAAA-MM-DD')
+  .refine((s) => {
+    const data = new Date(`${s}T00:00:00Z`)
+    return !Number.isNaN(data.getTime()) && data.toISOString().startsWith(s)
+  }, 'Data inexistente')
+
+const texto = (maximo: number, mensagem: string) =>
+  z.string().trim().min(1, mensagem).max(maximo, `Use no máximo ${maximo} caracteres`)
+
+const parte = z.object({ documento, nome: texto(150, 'Informe o nome') })
 
 export const rendimentoPJ = z.object({
   tipo: z.literal('rendimento_pj'),
@@ -903,19 +959,21 @@ export const pagamento = z.object({
   reembolso: centavos,
 })
 
+/** Sempre do titular. O ano vem da declaração. */
 export const rendaVariavel = z.object({
   tipo: z.literal('renda_variavel'),
-  mes: z.number().int().min(1).max(12),
+  mes: z.number().int().min(1, 'Mês de 1 a 12').max(12, 'Mês de 1 a 12'),
   mercado: z.enum(['comum', 'day_trade', 'fii']),
   /** Lucro (positivo) ou prejuízo (negativo) do mês, do relatório da corretora. */
-  resultado: z.number().int(),
+  resultado: z.number().int('Use centavos inteiros'),
   impostoPago: centavos,
 })
 
+/** Sempre do titular. A apuração detalhada fica com o programa GCAP da Receita. */
 export const ganhoCapital = z.object({
   tipo: z.literal('ganho_capital'),
-  descricao: z.string().trim().min(1),
-  dataAlienacao: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  descricao: texto(200, 'Descreva o que foi vendido'),
+  dataAlienacao: esquemaData,
   valorAlienacao: centavos,
   custoAquisicao: centavos,
   impostoPago: centavos,
@@ -988,7 +1046,7 @@ export interface DeclaracaoEntrada {
 **Passo 5: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/lancamentos.test.ts`
-Esperado: PASS, 5 testes.
+Esperado: PASS, 14 testes.
 
 **Passo 6: Commit**
 
@@ -2180,7 +2238,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 58 testes em 9 arquivos.
+Esperado: PASS, 67 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -2511,7 +2569,7 @@ export class ErroNegocio extends Error {
 ```ts
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { esquemaCpf } from '../../shared/fiscal/lancamentos'
+import { esquemaCpf, esquemaData } from '../../shared/fiscal/lancamentos'
 import type { BancoDeDados } from '../db/cliente'
 import { pessoas } from '../db/schema'
 import { ErroNegocio } from './erros'
@@ -2519,7 +2577,7 @@ import { ErroNegocio } from './erros'
 export const esquemaNovaPessoa = z.object({
   nome: z.string().trim().min(1, 'Informe o nome'),
   cpf: esquemaCpf,
-  dataNascimento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data no formato AAAA-MM-DD'),
+  dataNascimento: esquemaData,
 })
 
 export function listarPessoas(db: BancoDeDados) {
@@ -3006,7 +3064,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 69 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 70 testes em 14 arquivos.
+Esperado: PASS, 78 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 79 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -4076,7 +4134,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 69 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 78 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
