@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 60 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 63 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -198,6 +198,8 @@ Tudo nesta fase fica em `shared/fiscal` e `tests/fiscal`. Nenhum arquivo importa
 
 ### Tarefa 2: Dinheiro em centavos
 
+A função `percentual` faz a conta em inteiros. Em ponto flutuante, algumas multiplicações por taxas como 0,095575 caem em 0,4999... no lugar de 0,5 e o arredondamento erra um centavo. Toda multiplicação de dinheiro por taxa no motor passa por ela.
+
 **Arquivos:**
 - Criar: `shared/fiscal/dinheiro.ts`
 - Teste: `tests/fiscal/dinheiro.test.ts`
@@ -219,6 +221,16 @@ describe('dinheiro', () => {
     expect(percentual(5, 0.5)).toBe(3)
   })
 
+  it('arredonda empates sem erro de ponto flutuante', () => {
+    // Em ponto flutuante, 8700000 x 0.095575 = 831502.4999...
+    expect(percentual(8700000, 0.095575)).toBe(831503)
+  })
+
+  it('é simétrico para valores negativos e nunca devolve -0', () => {
+    expect(percentual(-5, 0.5)).toBe(-3)
+    expect(percentual(-1, 0.2)).toBe(0)
+  })
+
   it('soma listas, inclusive vazias', () => {
     expect(somar([])).toBe(0)
     expect(somar([1, 2, 3])).toBe(6)
@@ -226,6 +238,7 @@ describe('dinheiro', () => {
 
   it('formata em reais no padrão brasileiro', () => {
     expect(formatarReais(123456)).toBe('R$\u00a01.234,56')
+    expect(formatarReais(5)).toBe('R$\u00a00,05')
   })
 })
 ```
@@ -246,9 +259,17 @@ export function reais(valor: number): Centavos {
   return Math.round(valor * 100)
 }
 
-/** Aplica um percentual (ex.: 0.2) arredondando para o centavo mais próximo. */
+/** Casas decimais aceitas nas taxas. 0.095575 (Lei 15.270/2025) usa 6. */
+const ESCALA_TAXA = 1_000_000
+
+/**
+ * Aplica uma taxa (ex.: 0.275) e arredonda para o centavo, com empates para longe do zero.
+ * A conta é feita em inteiros: em ponto flutuante, 8700000 x 0.095575 dá 831502.4999...
+ * e o arredondamento erraria um centavo.
+ */
 export function percentual(valor: Centavos, taxa: number): Centavos {
-  return Math.round(valor * taxa)
+  const produto = valor * Math.round(taxa * ESCALA_TAXA)
+  return Math.sign(produto) * Math.round(Math.abs(produto) / ESCALA_TAXA) + 0
 }
 
 export function somar(valores: Centavos[]): Centavos {
@@ -266,7 +287,7 @@ export function formatarReais(valor: Centavos): string {
 **Passo 4: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/dinheiro.test.ts`
-Esperado: PASS, 4 testes.
+Esperado: PASS, 6 testes.
 
 **Passo 5: Commit**
 
@@ -683,7 +704,7 @@ Esperado: FAIL, porque `shared/fiscal/tabela.ts` não existe.
 **Passo 3: Implementar**
 
 ```ts
-import type { Centavos } from './dinheiro'
+import { percentual, type Centavos } from './dinheiro'
 import type { FaixaIR } from './regras/tipos'
 
 /** Imposto pela tabela progressiva: base x alíquota - parcela a deduzir. */
@@ -691,7 +712,7 @@ export function impostoPelaTabela(base: Centavos, tabela: FaixaIR[]): Centavos {
   if (base <= 0) return 0
   const faixa = tabela.find((f) => f.ate === null || base <= f.ate)
   if (!faixa) throw new Error('Tabela progressiva sem faixa final (ate: null)')
-  return Math.max(0, Math.round(base * faixa.aliquota) - faixa.deducao)
+  return Math.max(0, percentual(base, faixa.aliquota) - faixa.deducao)
 }
 ```
 
@@ -1063,6 +1084,11 @@ describe('redução da Lei 15.270/2025 (2026)', () => {
     expect(r.simplificado.impostoDevido).toBe(reais(2755.86))
   })
 
+  it('calcula a redução sem erro de arredondamento', () => {
+    // 8.429,73 - 87.000 x 0,095575 = 8.429,73 - 8.315,025 = 114,705, que arredonda para 114,70
+    expect(calcularReducao(reais(87000), reais(5000), regras2026)).toBe(reais(114.7))
+  })
+
   it('não reduz acima de R$ 88,2 mil e usa o novo limite do simplificado', () => {
     const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(100000)] }), regras2026)
     expect(r.simplificado.reducao).toBe(0)
@@ -1128,7 +1154,7 @@ export function calcularReducao(tributaveis: Centavos, imposto: Centavos, regras
   if (!r || imposto <= 0) return 0
   if (tributaveis <= r.zeraAte) return Math.min(imposto, r.reducaoMaxima)
   if (tributaveis > r.ate) return 0
-  const reducao = r.constante - Math.round(tributaveis * r.fator)
+  const reducao = r.constante - percentual(tributaveis, r.fator)
   return Math.min(imposto, Math.max(0, reducao))
 }
 
@@ -1211,7 +1237,7 @@ export function calcularDeclaracao(entrada: DeclaracaoEntrada, regras: RegrasAno
 **Passo 4: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/calculo.test.ts`
-Esperado: PASS, 12 testes.
+Esperado: PASS, 13 testes.
 
 **Passo 5: Commit**
 
@@ -2080,7 +2106,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 49 testes em 9 arquivos.
+Esperado: PASS, 52 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -2906,7 +2932,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 60 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 61 testes em 14 arquivos.
+Esperado: PASS, 63 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 64 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -3976,7 +4002,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 60 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 63 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
