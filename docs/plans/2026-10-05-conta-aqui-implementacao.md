@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 97 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 123 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -2309,6 +2309,8 @@ git commit -m "feat(fiscal): roteiro de preenchimento e ponto de entrada do moto
 
 Cada tipo de lançamento tem um formulário descrito como dados. A tela renderiza qualquer formulário a partir dessa descrição. As dicas apontam o quadro e a linha do informe de rendimentos padrão.
 
+A conversão de dinheiro é estrita de propósito. "5.000" vale cinco mil reais, como o brasileiro escreve. Texto ambíguo, como "1,2,3", vira NaN e é recusado com o nome do campo, em vez de virar um valor errado.
+
 **Arquivos:**
 - Criar: `shared/fiscal/formularios.ts`
 - Teste: `tests/fiscal/formularios.test.ts`
@@ -2318,6 +2320,7 @@ Cada tipo de lançamento tem um formulário descrito como dados. A tela renderiz
 ```ts
 import { describe, expect, it } from 'vitest'
 import {
+  camposInvalidos,
   centavosParaTexto,
   formularios,
   montarLancamento,
@@ -2400,6 +2403,56 @@ describe('documento digitado no formulário', () => {
     expect(lancamento.safeParse(objeto).success).toBe(true)
   })
 })
+
+describe('valores digitados no formato brasileiro', () => {
+  it.each([
+    ['1.234,56', 123456],
+    ['1234,56', 123456],
+    ['5.000', 500000],
+    ['1.234', 123400],
+    ['12.345', 1234500],
+    ['1.234.567', 123456700],
+    ['R$ 1.234,56', 123456],
+    ['1 234,56', 123456],
+    ['1234.56', 123456],
+    ['1.5', 150],
+    ['-50,00', -5000],
+    ['', 0],
+  ])('"%s" vira %i centavos', (texto, esperado) => {
+    expect(textoParaCentavos(texto)).toBe(esperado)
+  })
+
+  it.each(['1,2,3', '1e3', '0x10', '10,005', '1.234,5.6', 'abc'])('recusa "%s" em vez de adivinhar', (texto) => {
+    expect(textoParaCentavos(texto)).toBeNaN()
+  })
+
+  it('aponta os campos de dinheiro com valor inválido pelo rótulo', () => {
+    const formulario = obterFormulario('ganho_capital')
+    expect(camposInvalidos(formulario, { valorAlienacao: '80.000', custoAquisicao: '1,2,3', impostoPago: '' })).toEqual([
+      'Quanto você pagou pelo bem',
+    ])
+  })
+})
+
+describe('todos os formulários', () => {
+  const exemplo: Record<string, string> = {
+    dinheiro: '100,00',
+    dinheiro_com_sinal: '-50,00',
+    texto: 'Exemplo',
+    documento: CNPJ_EMPRESA,
+    pessoa: CPF_TITULAR,
+    sim_nao: 'nao',
+    mes: '3',
+    data: '2025-05-10',
+  }
+
+  it.each(formularios.map((f) => [f.tipo, f] as const))('%s gera um lançamento válido', (_, formulario) => {
+    const valores = Object.fromEntries(
+      formulario.campos.map((c) => [c.caminho, c.tipo === 'opcao' ? c.opcoes![0]!.valor : exemplo[c.tipo]!]),
+    )
+    expect(lancamento.safeParse(montarLancamento(formulario, valores)).success).toBe(true)
+  })
+})
 ```
 
 **Passo 2: Rodar e ver falhar**
@@ -2412,7 +2465,15 @@ Esperado: FAIL, porque `shared/fiscal/formularios.ts` não existe.
 ```ts
 import { reais, type Centavos } from './dinheiro'
 import { normalizarDocumento } from './documentos'
-import type { Lancamento, TipoLancamento } from './lancamentos'
+import {
+  pagamento,
+  rendaVariavel,
+  rendimentoExclusivo,
+  rendimentoIsento,
+  rendimentoPF,
+  type Lancamento,
+  type TipoLancamento,
+} from './lancamentos'
 import { NATUREZA } from './rotulos'
 
 export type TipoCampo = 'dinheiro' | 'dinheiro_com_sinal' | 'texto' | 'documento' | 'pessoa' | 'opcao' | 'sim_nao' | 'mes' | 'data'
@@ -2433,7 +2494,8 @@ export interface Formulario {
   campos: CampoFormulario[]
 }
 
-const opcoes = (...valores: string[]) => valores.map((valor) => ({ valor, rotulo: NATUREZA[valor] ?? valor }))
+/** Opções tiradas do próprio esquema Zod, para o formulário nunca divergir da validação. */
+const opcoes = (valores: readonly string[]) => valores.map((valor) => ({ valor, rotulo: NATUREZA[valor] ?? valor }))
 const pessoa: CampoFormulario = { caminho: 'beneficiarioCpf', rotulo: 'De quem é', tipo: 'pessoa' }
 const fonte = (rotulo = 'Fonte pagadora'): CampoFormulario[] => [
   { caminho: 'fonte.nome', rotulo, tipo: 'texto' },
@@ -2444,7 +2506,8 @@ export const formularios: Formulario[] = [
   {
     tipo: 'rendimento_pj',
     titulo: 'Informe de rendimentos (salário, aposentadoria, pró-labore)',
-    descricao: 'Copie os valores do informe que a empresa ou o INSS entrega até o fim de fevereiro.',
+    descricao:
+      'Copie os valores do informe que a empresa ou o INSS entrega até o fim de fevereiro. As linhas 3 e 4 do quadro 3 entram como pagamento dedutível (PGBL ou pensão), o quadro 4 como rendimento isento e a linha 3 do quadro 5 (PLR) como tributação exclusiva.',
     campos: [
       pessoa,
       ...fonte(),
@@ -2461,7 +2524,7 @@ export const formularios: Formulario[] = [
     titulo: 'Recebimento de pessoa física (autônomo, aluguel)',
     descricao: 'Valores recebidos de pessoas físicas no ano, somados.',
     campos: [
-      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes('trabalho', 'aluguel', 'outros') },
+      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes(rendimentoPF.shape.natureza.options) },
       pessoa,
       { caminho: 'pagador.nome', rotulo: 'Quem pagou', tipo: 'texto' },
       { caminho: 'pagador.documento', rotulo: 'CPF de quem pagou', tipo: 'documento', dica: 'Com ou sem pontuação' },
@@ -2476,10 +2539,10 @@ export const formularios: Formulario[] = [
     titulo: 'Rendimento isento',
     descricao: 'Lucros e dividendos, poupança, LCI, LCA, aposentadoria isenta e outros.',
     campos: [
-      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes('lucros_dividendos', 'poupanca_lci_lca', 'aposentadoria_65', 'doenca_grave', 'indenizacoes_fgts', 'outros') },
+      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes(rendimentoIsento.shape.natureza.options) },
       pessoa,
       ...fonte(),
-      { caminho: 'valor', rotulo: 'Valor', tipo: 'dinheiro' },
+      { caminho: 'valor', rotulo: 'Valor', tipo: 'dinheiro', dica: 'Quadro 4 do informe de rendimentos, ou o informe do banco' },
     ],
   },
   {
@@ -2487,10 +2550,10 @@ export const formularios: Formulario[] = [
     titulo: 'Rendimento de tributação exclusiva',
     descricao: 'Aplicações financeiras, PLR e juros sobre capital próprio. O 13º vai no informe de rendimentos.',
     campos: [
-      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes('aplicacoes_financeiras', 'plr', 'jcp', 'outros') },
+      { caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao', opcoes: opcoes(rendimentoExclusivo.shape.natureza.options) },
       pessoa,
       ...fonte(),
-      { caminho: 'valor', rotulo: 'Valor líquido', tipo: 'dinheiro' },
+      { caminho: 'valor', rotulo: 'Valor líquido', tipo: 'dinheiro', dica: 'Quadro 5, linha 3 do informe (PLR), ou o informe do banco' },
       { caminho: 'impostoRetido', rotulo: 'Imposto retido', tipo: 'dinheiro' },
     ],
   },
@@ -2501,7 +2564,7 @@ export const formularios: Formulario[] = [
     campos: [
       {
         caminho: 'natureza', rotulo: 'Tipo', tipo: 'opcao',
-        opcoes: opcoes('medico', 'dentista', 'psicologo', 'fisioterapeuta', 'hospital_clinica_laboratorio', 'plano_saude', 'outros_saude', 'instrucao', 'previdencia_privada_pgbl', 'pensao_alimenticia'),
+        opcoes: opcoes(pagamento.shape.natureza.options),
       },
       { ...pessoa, rotulo: 'Para quem foi o pagamento' },
       { caminho: 'prestador.nome', rotulo: 'Quem recebeu', tipo: 'texto' },
@@ -2516,9 +2579,9 @@ export const formularios: Formulario[] = [
     descricao: 'Lucro ou prejuízo do mês, do relatório da corretora. Um lançamento por mês e mercado.',
     campos: [
       { caminho: 'mes', rotulo: 'Mês', tipo: 'mes' },
-      { caminho: 'mercado', rotulo: 'Mercado', tipo: 'opcao', opcoes: opcoes('comum', 'day_trade', 'fii') },
+      { caminho: 'mercado', rotulo: 'Mercado', tipo: 'opcao', opcoes: opcoes(rendaVariavel.shape.mercado.options) },
       { caminho: 'resultado', rotulo: 'Resultado do mês', tipo: 'dinheiro_com_sinal', dica: 'Use sinal de menos para prejuízo' },
-      { caminho: 'impostoPago', rotulo: 'DARF pago', tipo: 'dinheiro' },
+      { caminho: 'impostoPago', rotulo: 'Imposto pago no mês (DARF)', tipo: 'dinheiro' },
     ],
   },
   {
@@ -2529,7 +2592,7 @@ export const formularios: Formulario[] = [
       { caminho: 'descricao', rotulo: 'O que foi vendido', tipo: 'texto' },
       { caminho: 'dataAlienacao', rotulo: 'Data da venda', tipo: 'data' },
       { caminho: 'valorAlienacao', rotulo: 'Valor da venda', tipo: 'dinheiro' },
-      { caminho: 'custoAquisicao', rotulo: 'Custo de aquisição', tipo: 'dinheiro' },
+      { caminho: 'custoAquisicao', rotulo: 'Quanto você pagou pelo bem', tipo: 'dinheiro', dica: 'Custo de aquisição' },
       { caminho: 'impostoPago', rotulo: 'Imposto pago', tipo: 'dinheiro' },
     ],
   },
@@ -2541,10 +2604,27 @@ export function obterFormulario(tipo: TipoLancamento): Formulario {
   return formulario
 }
 
-/** Aceita "1.234,56", "1234,56", "1234.56" e "-50,00". Texto vazio vale zero. */
+/**
+ * Converte o valor digitado em centavos. Texto vazio vale zero.
+ * Formato brasileiro: "1.234,56", "1234,56", "-50,00", "R$ 1.234,56" e "5.000" (cinco mil).
+ * Ponto decimal só com 1 ou 2 casas: "1234.56", "1.5".
+ * Qualquer outra coisa ("1,2,3", "1e3", "10,005") vira NaN, para ser recusada em vez de virar um valor errado.
+ */
 export function textoParaCentavos(texto: string): Centavos {
-  const limpo = texto.trim()
-  return reais(Number((limpo.includes(',') ? limpo.replace(/\./g, '').replace(',', '.') : limpo) || '0'))
+  const limpo = texto.trim().replace(/^R\$/i, '').replace(/\s/g, '')
+  if (limpo === '') return 0
+  if (/^[-+]?(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?$/.test(limpo)) {
+    return reais(Number(limpo.replace(/\./g, '').replace(',', '.')))
+  }
+  if (/^[-+]?\d+\.\d{1,2}$/.test(limpo)) return reais(Number(limpo))
+  return Number.NaN
+}
+
+/** Rótulos dos campos de dinheiro com texto que não é um valor. Use antes de enviar o formulário. */
+export function camposInvalidos(formulario: Formulario, valores: Record<string, string>): string[] {
+  return formulario.campos
+    .filter((c) => (c.tipo === 'dinheiro' || c.tipo === 'dinheiro_com_sinal') && Number.isNaN(textoParaCentavos(valores[c.caminho] ?? '')))
+    .map((c) => c.rotulo)
 }
 
 /** 123456 -> "1234,56", o formato que os campos de texto aceitam de volta. */
@@ -2598,6 +2678,7 @@ const VALOR_PRINCIPAL: { [T in TipoLancamento]: (l: Extract<Lancamento, { tipo: 
 /** Uma linha legível para listar o lançamento na tela. */
 export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: string; valor: Centavos } {
   const titulo = obterFormulario(l.tipo).titulo
+  // O TypeScript não liga o tipo de `l` à entrada certa do mapa, por isso a conversão.
   const valor = (VALOR_PRINCIPAL[l.tipo] as (x: Lancamento) => Centavos)(l)
   switch (l.tipo) {
     case 'rendimento_pj':
@@ -2619,7 +2700,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 86 testes em 9 arquivos.
+Esperado: PASS, 112 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -3445,7 +3526,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 97 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 98 testes em 14 arquivos.
+Esperado: PASS, 123 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 124 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -3953,7 +4034,7 @@ O formulário é genérico: ele desenha os campos a partir da descrição em `sh
 
 ```vue
 <script setup lang="ts">
-import { montarLancamento, type Formulario } from '~~/shared/fiscal/formularios'
+import { camposInvalidos, montarLancamento, type Formulario } from '~~/shared/fiscal/formularios'
 
 const props = defineProps<{
   declaracaoId: number
@@ -3982,6 +4063,11 @@ watch(() => props.formulario, limpar, { immediate: true })
 
 async function salvar() {
   erro.value = ''
+  const invalidos = camposInvalidos(props.formulario, valores.value)
+  if (invalidos.length > 0) {
+    erro.value = `Valor inválido em: ${invalidos.join(', ')}. Use o formato 1.234,56.`
+    return
+  }
   try {
     await enviar(`/api/declaracoes/${props.declaracaoId}/lancamentos`, 'POST', montarLancamento(props.formulario, valores.value))
     limpar()
@@ -4083,10 +4169,15 @@ const removerLancamento = (lancId: number) =>
 // Bens
 const novoBem = reactive({ grupo: '', codigo: '', descricao: '', saldoAnterior: '', saldoAtual: '' })
 const saldosEditados = reactive<Record<number, string>>({})
+function saldo(texto: string): number {
+  const centavos = textoParaCentavos(texto)
+  if (Number.isNaN(centavos)) throw new Error(`Saldo inválido: "${texto}". Use o formato 1.234,56.`)
+  return centavos
+}
 const corpoBem = (b: typeof novoBem) => ({
   ...b,
-  saldoAnterior: textoParaCentavos(b.saldoAnterior),
-  saldoAtual: textoParaCentavos(b.saldoAtual),
+  saldoAnterior: saldo(b.saldoAnterior),
+  saldoAtual: saldo(b.saldoAtual),
 })
 const adicionarBem = () =>
   chamar(async () => {
@@ -4094,8 +4185,10 @@ const adicionarBem = () =>
     Object.assign(novoBem, { grupo: '', codigo: '', descricao: '', saldoAnterior: '', saldoAtual: '' })
   })
 function salvarSaldo(bem: DeclaracaoCompleta['bens'][number]) {
-  const saldoAtual = textoParaCentavos(saldosEditados[bem.id] ?? centavosParaTexto(bem.saldoAtual))
-  return chamar(() => enviar(`${base}/bens/${bem.id}`, 'PUT', { ...bem, saldoAtual }))
+  return chamar(() => {
+    const saldoAtual = saldo(saldosEditados[bem.id] ?? centavosParaTexto(bem.saldoAtual))
+    return enviar(`${base}/bens/${bem.id}`, 'PUT', { ...bem, saldoAtual })
+  })
 }
 const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}`, 'DELETE'))
 </script>
@@ -4420,6 +4513,10 @@ test('cadastra a titular, lança o informe e vê a restituição', async ({ page
 
   await page.getByLabel('Fonte pagadora', { exact: true }).fill('Empresa Exemplo Ltda')
   await page.getByLabel('CNPJ ou CPF (fonte pagadora)').fill('11222333000181')
+  await page.getByLabel('Total dos rendimentos').fill('1,2,3')
+  await page.getByRole('button', { name: 'Salvar lançamento' }).click()
+  await expect(page.getByText('Valor inválido em: Total dos rendimentos')).toBeVisible()
+
   await page.getByLabel('Total dos rendimentos').fill('100.000,00')
   await page.getByLabel('Contribuição previdenciária oficial').fill('9.000,00')
   await page.getByLabel('Imposto retido na fonte').fill('15.000,00')
@@ -4520,7 +4617,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 97 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 123 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
