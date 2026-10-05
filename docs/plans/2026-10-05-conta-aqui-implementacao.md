@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 59 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 60 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -86,7 +86,8 @@ Esperado: `Initialized empty Git repository`.
   "scripts": {
     "build": "nuxt build",
     "dev": "nuxt dev --host 127.0.0.1",
-    "preview": "nuxt preview",
+    "preview": "NITRO_HOST=127.0.0.1 nuxt preview",
+    "start": "NITRO_HOST=127.0.0.1 node .output/server/index.mjs",
     "postinstall": "nuxt prepare",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -150,6 +151,11 @@ data/
 test-results/
 playwright-report/
 .DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
 ```
 
 **Passo 3: Instalar as dependências**
@@ -159,9 +165,15 @@ npm install nuxt@^4.5.2 vue vue-router zod@^4 drizzle-orm@^0.45 better-sqlite3@^
 npm install -D vitest@^5 drizzle-kit@^0.31 @types/better-sqlite3 typescript@^5 vue-tsc @playwright/test
 ```
 
-Use TypeScript 5. A versão 7 quebra o `vue-tsc`, que faz a checagem de tipos do Nuxt. O `postinstall` roda `nuxt prepare` e cria a pasta `.nuxt` com as configurações de tipos que o Vitest precisa.
+Use TypeScript 5. A versão 7 quebra o `vue-tsc`, que faz a checagem de tipos do Nuxt.
 
-Esperado: instalação sem erro e a mensagem `Types generated in .nuxt`.
+Instalar pacotes pelo nome não dispara o `postinstall`, então gere a pasta `.nuxt` à mão. Ela tem as configurações de tipos que o Vitest precisa:
+
+```bash
+npx nuxt prepare
+```
+
+Esperado: `Types generated in .nuxt`. O aviso de que `~/assets/css/main.css` não existe é normal até a Tarefa 18. Pelo mesmo motivo, `npm run dev` e `npm run build` só funcionam a partir dela.
 
 **Passo 4: Conferir que o Vitest roda**
 
@@ -429,7 +441,10 @@ git commit -m "feat(fiscal): validação e formatação de CPF e CNPJ"
 
 Cada ano tem um arquivo de dados. O teste de continuidade confere se a parcela a deduzir de cada faixa bate com a faixa anterior. Ele pega erro de digitação nas tabelas.
 
-Os valores de 2025 vêm da tabela anual da declaração entregue em 2026. A faixa isenta soma 4 meses da tabela antiga com 8 meses da tabela de maio de 2025. Os valores de 2026 aplicam a tabela mensal vigente vezes 12, mais a redução da Lei 15.270/2025. Os dois arquivos começam com `pendenteVerificacao: true`. A Tarefa 11 trata da conferência.
+Os valores foram conferidos em 2026-10-05 nas tabelas publicadas pela Receita e nas Leis 15.191/2025 e 15.270/2025. Os links estão no campo `fontes` de cada arquivo.
+
+- **2025** está conferido e começa com `pendenteVerificacao: false`.
+- **2026** usa a tabela anual oficial, o novo limite do desconto simplificado de R$ 17.640,00 e a redução da Lei 15.270/2025. A redução vai até R$ 2.694,15 para quem recebe até R$ 60 mil. O arquivo fica com `pendenteVerificacao: true` até a Receita publicar o programa do IRPF 2027.
 
 **Arquivos:**
 - Criar: `shared/fiscal/regras/tipos.ts`, `shared/fiscal/regras/2025.ts`, `shared/fiscal/regras/2026.ts`, `shared/fiscal/regras/index.ts`
@@ -486,11 +501,14 @@ export interface FaixaIR {
 
 /**
  * Redução do imposto anual criada pela Lei 15.270/2025 (vale a partir do ano-calendário 2026).
- * Rendimentos tributáveis até `zeraAte`: o imposto é zerado.
+ * A faixa é escolhida pelos rendimentos tributáveis brutos, antes das deduções.
+ * Até `zeraAte`: redução de até `reducaoMaxima`, o que zera o imposto no modelo simplificado.
  * Entre `zeraAte` e `ate`: redução = constante - fator x rendimentos tributáveis.
+ * A redução nunca passa do imposto calculado pela tabela.
  */
 export interface ReducaoAnual {
   zeraAte: Centavos
+  reducaoMaxima: Centavos
   ate: Centavos
   constante: Centavos
   fator: number
@@ -524,10 +542,11 @@ import type { RegrasAno } from './tipos'
  * Ano-calendário 2025, declaração entregue em 2026.
  * A tabela mensal mudou em maio de 2025, por isso a faixa isenta anual é
  * 4 meses x R$ 2.259,20 + 8 meses x R$ 2.428,80 = R$ 28.467,20.
+ * Valores conferidos com a tabela publicada pela Receita em 2026-10-05.
  */
 export const regras2025: RegrasAno = {
   anoCalendario: 2025,
-  pendenteVerificacao: true,
+  pendenteVerificacao: false,
   tabelaAnual: [
     { ate: 2846720, aliquota: 0, deducao: 0 },
     { ate: 3391980, aliquota: 0.075, deducao: 213504 },
@@ -542,8 +561,9 @@ export const regras2025: RegrasAno = {
   reducao: null,
   limiteAltasRendas: null,
   fontes: [
-    'Instrução normativa e perguntas e respostas do IRPF 2026 (gov.br/receitafederal)',
-    'Lei 15.191/2025 (tabela mensal a partir de maio de 2025)',
+    'https://www.gov.br/receitafederal/pt-br/assuntos/meu-imposto-de-renda/tabelas/2025',
+    'Lei 9.250/1995, art. 10, IX (limite do desconto simplificado até o ano-calendário 2025)',
+    'Lei 9.532/1997, art. 11 (PGBL até 12%)',
   ],
 }
 ```
@@ -555,10 +575,10 @@ import type { RegrasAno } from './tipos'
 
 /**
  * Ano-calendário 2026, declaração entregue em 2027.
- * Primeiro ano da reforma da Lei 15.270/2025: redução que zera o imposto
- * até R$ 60 mil anuais e tributação mínima de altas rendas.
- * TODOS os valores abaixo precisam ser conferidos quando a Receita publicar
- * as regras do IRPF 2027. Só então mude pendenteVerificacao para false.
+ * Primeiro ano da reforma da Lei 15.270/2025: redução do imposto anual,
+ * novo limite do desconto simplificado e tributação mínima de altas rendas.
+ * Valores conferidos com a tabela de 2026 da Receita e com a lei em 2026-10-05.
+ * Fica pendente até a Receita publicar o programa do IRPF 2027.
  */
 export const regras2026: RegrasAno = {
   anoCalendario: 2026,
@@ -566,17 +586,21 @@ export const regras2026: RegrasAno = {
   tabelaAnual: [
     { ate: 2914560, aliquota: 0, deducao: 0 },
     { ate: 3391980, aliquota: 0.075, deducao: 218592 },
-    { ate: 4501260, aliquota: 0.15, deducao: 472992 },
-    { ate: 5597616, aliquota: 0.225, deducao: 810588 },
-    { ate: null, aliquota: 0.275, deducao: 1090476 },
+    { ate: 4501260, aliquota: 0.15, deducao: 472991 },
+    { ate: 5597616, aliquota: 0.225, deducao: 810585 },
+    { ate: null, aliquota: 0.275, deducao: 1090466 },
   ],
-  descontoSimplificado: { percentual: 0.2, limite: 1675434 },
+  descontoSimplificado: { percentual: 0.2, limite: 1764000 },
   deducaoPorDependente: 227508,
   limiteEducacaoPorPessoa: 356150,
   percentualPgbl: 0.12,
-  reducao: { zeraAte: 6000000, ate: 8820000, constante: 842973, fator: 0.095575 },
+  reducao: { zeraAte: 6000000, reducaoMaxima: 269415, ate: 8820000, constante: 842973, fator: 0.095575 },
   limiteAltasRendas: 60000000,
-  fontes: ['Lei 15.270/2025', 'Regras do IRPF 2027 a publicar pela Receita Federal'],
+  fontes: [
+    'https://www.gov.br/receitafederal/pt-br/assuntos/meu-imposto-de-renda/tabelas/2026',
+    'Lei 15.270/2025 (redução anual, desconto simplificado de R$ 17.640,00 e altas rendas)',
+    'Lei 15.191/2025 (tabela mensal mantida a partir de janeiro de 2026)',
+  ],
 }
 ```
 
@@ -1015,23 +1039,34 @@ describe('redução da Lei 15.270/2025 (2026)', () => {
     expect(calcularReducao(reais(50000), reais(1000), regras2025)).toBe(0)
   })
 
-  it('zera o imposto até R$ 60 mil de tributáveis', () => {
+  it('zera o imposto do simplificado até R$ 60 mil de tributáveis', () => {
     const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(60000)] }), regras2026)
-    expect(r.simplificado.impostoTabela).toBeGreaterThan(0)
+    // base 48.000 x 22,5% - 8.105,85 = 2.694,15, exatamente a redução máxima
+    expect(r.simplificado.impostoTabela).toBe(reais(2694.15))
     expect(r.simplificado.impostoDevido).toBe(0)
+  })
+
+  it('até R$ 60 mil a redução é limitada a R$ 2.694,15', () => {
+    // completo sem deduções: 60.000 x 27,5% - 10.904,66 = 5.595,34
+    const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(60000)] }), regras2026)
+    expect(r.completo.impostoTabela).toBe(reais(5595.34))
+    expect(r.completo.reducao).toBe(reais(2694.15))
+    expect(r.completo.impostoDevido).toBe(reais(2901.19))
+    expect(calcularReducao(reais(50000), reais(100), regras2026)).toBe(reais(100))
   })
 
   it('reduz parcialmente entre R$ 60 mil e R$ 88,2 mil', () => {
     const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(70000)] }), regras2026)
-    // base 56.000 x 27,5% - 10.904,76 = 4.495,24; redução 8.429,73 - 70.000 x 0,095575 = 1.739,48
-    expect(r.simplificado.impostoTabela).toBe(reais(4495.24))
+    // base 56.000 x 27,5% - 10.904,66 = 4.495,34; redução 8.429,73 - 70.000 x 0,095575 = 1.739,48
+    expect(r.simplificado.impostoTabela).toBe(reais(4495.34))
     expect(r.simplificado.reducao).toBe(reais(1739.48))
-    expect(r.simplificado.impostoDevido).toBe(reais(2755.76))
+    expect(r.simplificado.impostoDevido).toBe(reais(2755.86))
   })
 
-  it('não reduz acima de R$ 88,2 mil', () => {
+  it('não reduz acima de R$ 88,2 mil e usa o novo limite do simplificado', () => {
     const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(100000)] }), regras2026)
     expect(r.simplificado.reducao).toBe(0)
+    expect(r.simplificado.desconto).toBe(reais(17640))
   })
 })
 ```
@@ -1091,7 +1126,7 @@ function liquido(p: LancamentoDo<'pagamento'>): Centavos {
 export function calcularReducao(tributaveis: Centavos, imposto: Centavos, regras: RegrasAno): Centavos {
   const r = regras.reducao
   if (!r || imposto <= 0) return 0
-  if (tributaveis <= r.zeraAte) return imposto
+  if (tributaveis <= r.zeraAte) return Math.min(imposto, r.reducaoMaxima)
   if (tributaveis > r.ate) return 0
   const reducao = r.constante - Math.round(tributaveis * r.fator)
   return Math.min(imposto, Math.max(0, reducao))
@@ -1176,7 +1211,7 @@ export function calcularDeclaracao(entrada: DeclaracaoEntrada, regras: RegrasAno
 **Passo 4: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/calculo.test.ts`
-Esperado: PASS, 11 testes.
+Esperado: PASS, 12 testes.
 
 **Passo 5: Commit**
 
@@ -1216,8 +1251,8 @@ describe('gerarAlertas', () => {
   })
 
   it('avisa quando as regras do ano não foram conferidas', () => {
-    const entrada = entradaBase()
-    const regras = obterRegras(2025)
+    const entrada = entradaBase({ anoCalendario: 2026 })
+    const regras = obterRegras(2026)
     const alertas = gerarAlertas(entrada, calcularDeclaracao(entrada, regras), regras, { cpfsEmOutrasDeclaracoes: [] })
     expect(alertas.map((a) => a.codigo)).toContain('regras-nao-conferidas')
   })
@@ -2045,7 +2080,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 48 testes em 9 arquivos.
+Esperado: PASS, 49 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -2054,34 +2089,20 @@ git add shared/fiscal/formularios.ts tests/fiscal/formularios.test.ts
 git commit -m "feat(fiscal): formulários guiados por tipo de lançamento"
 ```
 
-### Tarefa 11: Conferir as regras com as fontes oficiais
+### Tarefa 11: Comparar o motor com uma declaração real
 
-Esta tarefa é manual e não pode ser pulada. Um valor errado nas regras muda o imposto de toda a família. Ela pode ser feita em paralelo com as fases 2 e 3.
+Os valores das regras já foram conferidos com as fontes oficiais na Tarefa 4. Falta confirmar que o motor chega ao mesmo imposto que o programa da Receita num caso real. Esta tarefa é manual, porque usa os dados de uma declaração da família. Ela pode ser feita em paralelo com as fases 2 e 3.
 
 **Arquivos:**
-- Modificar: `shared/fiscal/regras/2025.ts` e `shared/fiscal/regras/2026.ts`
 - Criar: `tests/fiscal/caso-real-2025.test.ts`
 
-**Passo 1: Conferir 2025 com a Receita**
+**Passo 1: Escolher a declaração**
 
-No site da Receita Federal, abra o "Perguntas e Respostas IRPF 2026" e a tabela progressiva anual do ano-calendário 2025. Confira cada valor:
+Escolha uma declaração da família do ano-calendário 2025, já entregue em 2026. Separe o recibo de entrega e os informes usados nela.
 
-| Campo | Valor no arquivo |
-|---|---|
-| Faixa isenta até | R$ 28.467,20 |
-| 7,5% até / deduzir | R$ 33.919,80 / R$ 2.135,04 |
-| 15% até / deduzir | R$ 45.012,60 / R$ 4.679,03 |
-| 22,5% até / deduzir | R$ 55.976,16 / R$ 8.054,97 |
-| 27,5% deduzir | R$ 10.853,78 |
-| Limite do desconto simplificado | R$ 16.754,34 |
-| Dedução por dependente | R$ 2.275,08 |
-| Limite de educação por pessoa | R$ 3.561,50 |
+**Passo 2: Gravar o caso como teste**
 
-Corrija o que estiver diferente e rode `npm test`.
-
-**Passo 2: Comparar com uma declaração real já entregue**
-
-Escolha uma declaração da família do ano-calendário 2025 já entregue. Lance os mesmos dados no motor e compare com o "imposto devido" do recibo. Grave o caso como teste, com nomes e CPFs trocados pelos dos dados de teste:
+Lance os mesmos dados no motor e compare com o "imposto devido" do recibo nos dois modelos. Troque nomes e CPFs pelos dos dados de teste antes de gravar:
 
 ```ts
 import { describe, expect, it } from 'vitest'
@@ -2107,17 +2128,17 @@ describe('caso real anonimizado, ano-calendário 2025', () => {
 })
 ```
 
-Se a diferença passar de 1 centavo, ache a regra errada antes de seguir. Só então mude `pendenteVerificacao` para `false` em `2025.ts`.
+Se a diferença passar de 1 centavo, ache a regra errada antes de seguir.
 
-**Passo 3: Marcar 2026 para revisão**
+**Passo 3: Rever 2026 quando sair o IRPF 2027**
 
-As regras do ano-calendário 2026 só saem quando a Receita publicar o programa do IRPF 2027, por volta de março de 2027. Até lá, `2026.ts` fica com `pendenteVerificacao: true`, e o app avisa isso em toda declaração de 2026. Quando as regras saírem, confira a tabela, o limite do desconto simplificado e os quatro números da redução: R$ 60.000,00, R$ 88.200,00, R$ 8.429,73 e 0,095575.
+Quando a Receita publicar o programa do IRPF 2027, por volta de março de 2027, confira de novo o arquivo `2026.ts`. Só então mude `pendenteVerificacao` para `false`.
 
 **Passo 4: Commit**
 
 ```bash
-git add shared/fiscal/regras tests/fiscal/caso-real-2025.test.ts
-git commit -m "test(fiscal): confere regras de 2025 com declaração real"
+git add tests/fiscal/caso-real-2025.test.ts
+git commit -m "test(fiscal): compara o motor com declaração real de 2025"
 ```
 
 ---
@@ -2885,7 +2906,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 59 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 60 testes em 14 arquivos.
+Esperado: PASS, 60 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 61 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -3787,7 +3808,7 @@ const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${for
 **Passo 2: Conferir**
 
 Rode `npx nuxi typecheck` e depois abra o resultado da declaração criada na tarefa anterior.
-Esperado: nenhum erro de tipos. A página mostra os alertas, a comparação com o modelo recomendado destacado e o roteiro por ficha. Como as regras ainda estão pendentes de conferência, aparece o aviso correspondente.
+Esperado: nenhum erro de tipos. A página mostra os alertas, a comparação com o modelo recomendado destacado e o roteiro por ficha. Numa declaração de 2026 aparece o aviso de regras pendentes de conferência.
 
 **Passo 3: Commit**
 
@@ -3955,12 +3976,23 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 59 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 60 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
 
-**Passo 3: Commit**
+**Passo 3: Conferir que o servidor de produção só atende este computador**
+
+```bash
+npm run start &
+sleep 3
+lsof -nP -iTCP -sTCP:LISTEN | grep node
+kill %1
+```
+
+Esperado: o processo escuta em `127.0.0.1:3000`, e não em `*:3000`.
+
+**Passo 4: Commit**
 
 ```bash
 git add README.md
