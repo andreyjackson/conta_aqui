@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 67 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 69 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -494,7 +494,7 @@ git commit -m "feat(fiscal): validação e formatação de CPF e CNPJ"
 
 ### Tarefa 4: Regras por ano-calendário
 
-Cada ano tem um arquivo de dados. O teste de continuidade confere se a parcela a deduzir de cada faixa bate com a faixa anterior. Ele pega erro de digitação nas tabelas.
+Cada ano tem um arquivo de dados. O teste de continuidade confere se a parcela a deduzir de cada faixa bate com a faixa anterior, com tolerância de 1 centavo. Outro teste confere se a fórmula da redução de 2026 chega a zero no limite superior. Os dois pegam erro de digitação nos números.
 
 Os valores foram conferidos em 2026-10-05 nas tabelas publicadas pela Receita e nas Leis 15.191/2025 e 15.270/2025. Os links estão no campo `fontes` de cada arquivo.
 
@@ -509,11 +509,12 @@ Os valores foram conferidos em 2026-10-05 nas tabelas publicadas pela Receita e 
 
 ```ts
 import { describe, expect, it } from 'vitest'
+import { percentual } from '../../shared/fiscal/dinheiro'
 import { anosSuportados, obterRegras } from '../../shared/fiscal/regras'
 
 describe('regras por ano', () => {
-  it('devolve as regras de um ano suportado', () => {
-    expect(obterRegras(2025).anoCalendario).toBe(2025)
+  it.each(anosSuportados)('o ano %i aponta para o arquivo do próprio ano', (ano) => {
+    expect(obterRegras(ano).anoCalendario).toBe(ano)
   })
 
   it('falha com mensagem clara para ano sem regras', () => {
@@ -521,15 +522,25 @@ describe('regras por ano', () => {
   })
 
   // Pega erro de digitação: a parcela a deduzir de cada faixa tem que deixar a tabela contínua.
-  it.each(anosSuportados)('tabela de %i é contínua e termina sem limite', (ano) => {
+  // A tolerância de 1 centavo cobre só o arredondamento dos valores oficiais terminados em meio centavo.
+  it.each(anosSuportados)('tabela de %i é crescente, contínua e termina sem limite', (ano) => {
     const tabela = obterRegras(ano).tabelaAnual
+    expect(tabela[0]!.deducao).toBe(0)
     expect(tabela.at(-1)!.ate).toBeNull()
     for (let i = 1; i < tabela.length; i++) {
       const anterior = tabela[i - 1]!
       const atual = tabela[i]!
+      if (atual.ate !== null) expect(atual.ate).toBeGreaterThan(anterior.ate!)
       const esperada = anterior.deducao + (atual.aliquota - anterior.aliquota) * anterior.ate!
-      expect(Math.abs(atual.deducao - esperada)).toBeLessThanOrEqual(100)
+      expect(Math.abs(atual.deducao - esperada)).toBeLessThanOrEqual(1)
     }
+  })
+
+  // Pega erro de digitação nos números da Lei 15.270/2025: a fórmula chega a zero no limite superior.
+  it('a redução de 2026 termina em zero no limite superior', () => {
+    const r = obterRegras(2026).reducao!
+    expect(Math.abs(r.constante - percentual(r.ate, r.fator))).toBeLessThanOrEqual(2)
+    expect(r.reducaoMaxima).toBeLessThanOrEqual(r.constante - percentual(r.zeraAte, r.fator))
   })
 })
 ```
@@ -557,9 +568,10 @@ export interface FaixaIR {
 /**
  * Redução do imposto anual criada pela Lei 15.270/2025 (vale a partir do ano-calendário 2026).
  * A faixa é escolhida pelos rendimentos tributáveis brutos, antes das deduções.
- * Até `zeraAte`: redução de até `reducaoMaxima`, o que zera o imposto no modelo simplificado.
- * Entre `zeraAte` e `ate`: redução = constante - fator x rendimentos tributáveis.
- * A redução nunca passa do imposto calculado pela tabela.
+ * Até `zeraAte`: redução de até `reducaoMaxima`.
+ * Entre `zeraAte` e `ate`: redução = constante - fator x rendimentos tributáveis, com o produto
+ * arredondado ao centavo por `percentual`.
+ * Acima de `ate`: sem redução. Em todos os casos a redução fica limitada ao imposto da tabela.
  */
 export interface ReducaoAnual {
   zeraAte: Centavos
@@ -580,7 +592,10 @@ export interface RegrasAno {
   /** Limite de dedução do PGBL sobre os rendimentos tributáveis (0.12 = 12%). */
   percentualPgbl: number
   reducao: ReducaoAnual | null
-  /** Renda total anual a partir da qual existe a tributação mínima de altas rendas. null = não existe no ano. */
+  /**
+   * Renda total anual acima da qual existe a tributação mínima de altas rendas (Lei 15.270/2025).
+   * Serve só para avisar: o app não calcula esse imposto. null = não existe no ano.
+   */
   limiteAltasRendas: Centavos | null
   fontes: string[]
 }
@@ -675,7 +690,9 @@ const porAno: Record<number, RegrasAno> = {
   2026: regras2026,
 }
 
-export const anosSuportados = Object.keys(porAno).map(Number).sort()
+export const anosSuportados = Object.keys(porAno)
+  .map(Number)
+  .sort((a, b) => a - b)
 
 export function obterRegras(anoCalendario: number): RegrasAno {
   const regras = porAno[anoCalendario]
@@ -689,7 +706,7 @@ export function obterRegras(anoCalendario: number): RegrasAno {
 **Passo 6: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/regras.test.ts`
-Esperado: PASS, 4 testes.
+Esperado: PASS, 6 testes.
 
 **Passo 7: Commit**
 
@@ -2163,7 +2180,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 56 testes em 9 arquivos.
+Esperado: PASS, 58 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -2989,7 +3006,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 67 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 68 testes em 14 arquivos.
+Esperado: PASS, 69 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 70 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -4059,7 +4076,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 67 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 69 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
