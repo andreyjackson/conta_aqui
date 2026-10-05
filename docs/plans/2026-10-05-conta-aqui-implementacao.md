@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 129 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 130 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -3044,6 +3044,8 @@ Esperado: FAIL, porque `server/repositorio/erros.ts` não existe.
 `server/repositorio/erros.ts`:
 
 ```ts
+import type { z } from 'zod'
+
 /** Erro esperado de regra de negócio. As rotas da API o transformam na resposta HTTP com o mesmo status. */
 export class ErroNegocio extends Error {
   constructor(
@@ -3051,7 +3053,13 @@ export class ErroNegocio extends Error {
     mensagem: string,
   ) {
     super(mensagem)
+    this.name = 'ErroNegocio'
   }
+}
+
+/** Mensagens de validação do Zod, uma por linha, sem repetição e sem os marcadores técnicos. */
+export function mensagemDeValidacao(erro: z.ZodError): string {
+  return [...new Set(erro.issues.map((i) => i.message))].join('\n')
 }
 ```
 
@@ -3239,7 +3247,7 @@ import { esquemaLancamento } from '../../shared/fiscal'
 import { anosSuportados } from '../../shared/fiscal/regras'
 import type { BancoDeDados } from '../db/cliente'
 import { bens, declaracoes, dependentes, lancamentos, pessoas } from '../db/schema'
-import { ErroNegocio } from './erros'
+import { ErroNegocio, mensagemDeValidacao } from './erros'
 
 export const esquemaNovaDeclaracao = z.object({
   pessoaId: z.number().int().positive(),
@@ -3397,7 +3405,7 @@ export function removerDependente(db: BancoDeDados, declaracaoId: number, depend
 export function adicionarLancamento(db: BancoDeDados, declaracaoId: number, dados: unknown) {
   exigirDeclaracao(db, declaracaoId)
   const resultado = esquemaLancamento.safeParse(dados)
-  if (!resultado.success) throw new ErroNegocio(400, z.prettifyError(resultado.error))
+  if (!resultado.success) throw new ErroNegocio(400, mensagemDeValidacao(resultado.error))
   return db
     .insert(lancamentos)
     .values({ declaracaoId, tipo: resultado.data.tipo, dados: resultado.data })
@@ -3670,7 +3678,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 129 testes em 14 arquivos. Se o caso real da Tarefa 11 já existir, são 130 testes em 15 arquivos.
+Esperado: PASS, 129 testes em 14 arquivos. Se o caso real da Tarefa 11 já existir, são 130 testes em 15 arquivos. A Tarefa 17 acrescenta mais 1.
 
 **Passo 5: Commit**
 
@@ -3688,6 +3696,8 @@ Arquivos em `server/utils` são importados automaticamente pelo Nuxt nas rotas, 
 **Arquivos:**
 - Criar: `server/utils/banco.ts`, `server/utils/rota.ts`
 - Criar: as 15 rotas listadas no Passo 3
+- Criar: `server/middleware/origem.ts`, `tests/server/erros.test.ts`
+- Modificar: `server/repositorio/erros.ts`, `server/repositorio/declaracoes.ts`
 
 **Passo 1: Utilitário do banco**
 
@@ -3712,7 +3722,9 @@ export function useBanco(): BancoDeDados {
 ```ts
 import type { H3Event } from 'h3'
 import { z } from 'zod'
-import { ErroNegocio } from '../repositorio/erros'
+import { ErroNegocio, mensagemDeValidacao } from '../repositorio/erros'
+
+const MOTIVO = { 400: 'Bad Request', 404: 'Not Found', 409: 'Conflict' } as const
 
 /** defineEventHandler que converte ErroNegocio na resposta HTTP certa. A mensagem vai em `message`, que preserva acentos. */
 export function rota<T>(manipulador: (event: H3Event) => T | Promise<T>) {
@@ -3720,7 +3732,9 @@ export function rota<T>(manipulador: (event: H3Event) => T | Promise<T>) {
     try {
       return await manipulador(event)
     } catch (erro) {
-      if (erro instanceof ErroNegocio) throw createError({ statusCode: erro.status, message: erro.message })
+      if (erro instanceof ErroNegocio) {
+        throw createError({ statusCode: erro.status, statusMessage: MOTIVO[erro.status], message: erro.message })
+      }
       throw erro
     }
   })
@@ -3734,7 +3748,7 @@ export function parametroId(event: H3Event, nome: 'id' | 'itemId' = 'id'): numbe
 
 export async function lerCorpo<T>(event: H3Event, esquema: z.ZodType<T>): Promise<T> {
   const resultado = esquema.safeParse(await readBody(event))
-  if (!resultado.success) throw new ErroNegocio(400, z.prettifyError(resultado.error))
+  if (!resultado.success) throw new ErroNegocio(400, mensagemDeValidacao(resultado.error))
   return resultado.data
 }
 ```
@@ -3873,16 +3887,84 @@ export default rota((event) => {
 import { exportarBackup } from '../repositorio/backup'
 
 export default rota((event) => {
-  const data = new Date().toISOString().slice(0, 10)
+  // Data local, e não UTC: um backup feito à noite no Brasil não ganha a data de amanhã.
+  const data = new Date().toLocaleDateString('sv-SE')
   setResponseHeaders(event, {
     'content-type': 'application/vnd.sqlite3',
     'content-disposition': `attachment; filename="conta-aqui-${data}.sqlite"`,
+    'cache-control': 'no-store',
   })
   return exportarBackup(useBanco())
 })
 ```
 
-**Passo 4: Testar a API com o servidor rodando**
+**Passo 4: Proteger a API e limpar as mensagens de erro**
+
+O app guarda CPFs e só deve atender este computador. O middleware recusa pedidos com outro endereço no cabeçalho Host, o que bloqueia DNS rebinding. Também recusa escritas vindas de outros sites, o que bloqueia CSRF.
+
+`server/middleware/origem.ts`:
+
+```ts
+// O app só atende este computador. Recusa pedidos com outro endereço no Host (proteção contra
+// DNS rebinding) e escritas vindas de outros sites (proteção contra CSRF).
+const hostLocal = /^(127\.0\.0\.1|localhost)(:\d+)?$/
+
+export default defineEventHandler((event) => {
+  if (!hostLocal.test(getRequestHeader(event, 'host') ?? '')) {
+    throw createError({ statusCode: 403, statusMessage: 'Forbidden', message: 'Endereço não permitido.' })
+  }
+  const site = getRequestHeader(event, 'sec-fetch-site')
+  const escrita = event.method !== 'GET' && event.method !== 'HEAD'
+  if (escrita && site && site !== 'same-origin' && site !== 'none') {
+    throw createError({ statusCode: 403, statusMessage: 'Forbidden', message: 'Pedido de outro site bloqueado.' })
+  }
+})
+```
+
+As mensagens de validação passam a sair limpas, sem os marcadores do Zod. `server/repositorio/erros.ts` ganha `mensagemDeValidacao`:
+
+```ts
+import type { z } from 'zod'
+
+/** Erro esperado de regra de negócio. As rotas da API o transformam na resposta HTTP com o mesmo status. */
+export class ErroNegocio extends Error {
+  constructor(
+    public status: 400 | 404 | 409,
+    mensagem: string,
+  ) {
+    super(mensagem)
+    this.name = 'ErroNegocio'
+  }
+}
+
+/** Mensagens de validação do Zod, uma por linha, sem repetição e sem os marcadores técnicos. */
+export function mensagemDeValidacao(erro: z.ZodError): string {
+  return [...new Set(erro.issues.map((i) => i.message))].join('\n')
+}
+```
+
+Em `server/repositorio/declaracoes.ts`, importe `mensagemDeValidacao` de `./erros` e troque `z.prettifyError(resultado.error)` por `mensagemDeValidacao(resultado.error)`. A versão final do arquivo está na Tarefa 14.
+
+`tests/server/erros.test.ts`:
+
+```ts
+import { z } from 'zod'
+import { describe, expect, it } from 'vitest'
+import { mensagemDeValidacao } from '../../server/repositorio/erros'
+
+describe('mensagemDeValidacao', () => {
+  it('junta as mensagens sem marcadores técnicos e sem repetição', () => {
+    const esquema = z.object({ a: z.string().min(1, 'Informe o nome'), b: z.string().min(1, 'Informe o nome'), c: z.number() })
+    const resultado = esquema.safeParse({ a: '', b: '', c: 1 })
+    expect(mensagemDeValidacao(resultado.error!)).toBe('Informe o nome')
+  })
+})
+```
+
+Rode: `npx vitest run tests/server/erros.test.ts`
+Esperado: PASS, 1 teste.
+
+**Passo 5: Testar a API com o servidor rodando**
 
 Num terminal, rode `npm run dev`. Em outro terminal, rode:
 
@@ -3896,12 +3978,20 @@ curl -s -X POST http://127.0.0.1:3000/api/pessoas -H 'content-type: application/
 Esperado na primeira chamada: `{"id":1,"nome":"Ana","cpf":"52998224725","dataNascimento":"1985-03-10"}`.
 Esperado na segunda: um corpo com `"statusCode": 409` e `"message": "Já existe uma pessoa com o CPF 52998224725: Ana."`.
 
-Pare o servidor e apague o banco de teste com `rm -f data/conta-aqui.sqlite*`.
-
-**Passo 5: Commit**
+Confira também a proteção, com o servidor ainda rodando:
 
 ```bash
-git add server/utils server/api
+curl -s -H 'Host: atacante.example' http://127.0.0.1:3000/api/pessoas
+```
+
+Esperado: status 403 com `"message": "Endereço não permitido."`.
+
+Pare o servidor e apague o banco de teste com `rm -f data/conta-aqui.sqlite*`.
+
+**Passo 6: Commit**
+
+```bash
+git add server/utils server/api server/middleware server/repositorio/erros.ts server/repositorio/declaracoes.ts tests/server/erros.test.ts
 git commit -m "feat(api): rotas de pessoas, declarações, análise e backup"
 ```
 
@@ -4918,7 +5008,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 129 passando em 14 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 130 passando em 15 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
