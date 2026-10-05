@@ -4796,7 +4796,7 @@ git commit -m "test(e2e): fluxo de cadastro até o resultado"
 
 **Passo 1: Atualizar o README**
 
-O README foi criado durante a execução, logo após a Tarefa 14. Nesta tarefa, a tabela da seção "Situação atual" passa a dizer que tudo está pronto, e os avisos de "a fazer" saem do texto. A versão abaixo é a do momento em que foi criado.
+O README foi criado durante a execução, logo após a Tarefa 14, quando o app ainda não abria no navegador. Substitua-o pela versão abaixo, que marca tudo como pronto e documenta a API, a proteção e o teste no navegador.
 
 ````markdown
 # Conta Aqui
@@ -4807,19 +4807,17 @@ O app orienta e calcula. Ele não envia nada à Receita: a entrega continua send
 
 ## Situação atual
 
-O projeto está em construção, seguindo o plano em `docs/plans/2026-10-05-conta-aqui-implementacao.md`.
+A primeira versão está pronta, seguindo o plano em `docs/plans/2026-10-05-conta-aqui-implementacao.md`.
 
 | Parte | Situação |
 |---|---|
 | Motor fiscal: cálculo, regras de 2025 e 2026, alertas, roteiro, formulários | Pronto e testado |
-| Banco de dados: esquema, migrações, pessoas e declarações | Pronto e testado |
-| Análise a partir do banco e backup | A fazer (tarefas 15 e 16) |
-| API do servidor | A fazer (tarefa 17) |
-| Telas no navegador | A fazer (tarefas 18 a 21) |
-| Teste ponta a ponta no navegador | A fazer (tarefa 22) |
-| Comparação com uma declaração real da família | A fazer, manual (tarefa 11) |
+| Banco de dados, análise e backup | Pronto e testado |
+| API do servidor, protegida para atender só este computador | Pronta e testada |
+| Telas no navegador | Prontas, com teste ponta a ponta |
+| Comparação com uma declaração real da família | A fazer, manual (tarefa 11 do plano) |
 
-Hoje dá para instalar o projeto e rodar os testes. O app no navegador só funciona depois das tarefas 17 a 21. Até lá, `npm run dev` sobe o servidor, mas a página mostra um erro, porque o arquivo de estilos e as telas ainda não existem.
+Antes de confiar nos números para entregar uma declaração, faça a comparação da tarefa 11: lance uma declaração que a família já entregou e confira se o app chega ao mesmo imposto.
 
 ## Requisitos
 
@@ -4863,7 +4861,7 @@ npx vitest run tests/fiscal/calculo.test.ts
 npx vitest run tests/server
 ```
 
-Depois da tarefa 22 haverá também o teste no navegador. Ele sobe o app com um banco separado, `data/e2e.sqlite`, apagado a cada execução:
+O teste no navegador sobe o app com um banco separado, `data/e2e.sqlite`, apagado a cada execução:
 
 ```bash
 npx playwright install chromium   # só na primeira vez
@@ -4873,8 +4871,6 @@ npm run test:e2e
 Rode `npm test` e `npm run typecheck` antes de cada commit. O Vitest não confere tipos, então um erro de tipo pode passar nos testes.
 
 ## Uso no dia a dia
-
-Disponível depois das tarefas 17 a 21.
 
 ### Iniciar
 
@@ -4906,6 +4902,8 @@ npm run start
 ## Seus dados
 
 Tudo fica num arquivo no seu computador: `data/conta-aqui.sqlite`. A pasta `data/` está fora do Git, porque contém CPFs e rendimentos. Nenhum dado sai da máquina.
+
+O servidor só escuta em 127.0.0.1 e recusa pedidos com outro endereço ou escritas vindas de outros sites. Assim, uma página maliciosa aberta no navegador não consegue ler nem alterar os dados.
 
 - **Backup:** use o link "Baixar backup" no painel. Ele gera uma cópia com a data no nome. Guarde em local seguro.
 - **Restaurar:** pare o app, copie o arquivo de backup para `data/conta-aqui.sqlite` e inicie de novo.
@@ -4960,12 +4958,16 @@ conta aqui/
 ├── shared/fiscal/        motor fiscal em TypeScript puro, sem Nuxt nem banco
 │   └── regras/           um arquivo de regras por ano-calendário
 ├── server/
+│   ├── api/              rotas da API, finas
 │   ├── db/               esquema do banco, cliente e migrações
-│   └── repositorio/      leitura e gravação, testáveis sem o servidor
-├── app/                  telas Vue (a fazer)
+│   ├── middleware/       proteção para atender só este computador
+│   ├── repositorio/      leitura e gravação, testáveis sem o servidor
+│   └── utils/            banco único e tratamento de erros das rotas
+├── app/                  telas Vue
 ├── tests/
 │   ├── fiscal/           testes do motor
-│   └── server/           testes do banco, com SQLite em memória
+│   ├── server/           testes do banco, com SQLite em memória
+│   └── e2e/              teste no navegador (Playwright)
 └── docs/plans/           design e plano de implementação
 ```
 
