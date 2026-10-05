@@ -45,12 +45,16 @@ function liquido(p: LancamentoDo<'pagamento'>): Centavos {
 /**
  * PGBL só é dedutível para quem contribui para a previdência oficial ou é aposentado ou pensionista
  * (Lei 9.532/1997, art. 11). A condição vale para cada pessoa, não para a família.
+ * A aposentadoria aparece como informe marcado ou como parcela isenta de aposentado.
+ * TODO: a Receita também aceita PGBL pago para dependente de até 16 anos sem renda própria.
  */
 export function pgblDedutivelPara(lancamentos: Lancamento[], cpf: string): boolean {
   return lancamentos.some(
     (l) =>
-      (l.tipo === 'rendimento_pj' && l.beneficiarioCpf === cpf && (l.previdenciaOficial > 0 || l.aposentadoria)) ||
-      (l.tipo === 'rendimento_pf' && l.beneficiarioCpf === cpf && l.previdenciaOficial > 0),
+      l.beneficiarioCpf === cpf &&
+      ((l.tipo === 'rendimento_pj' && (l.previdenciaOficial > 0 || l.aposentadoria)) ||
+        (l.tipo === 'rendimento_pf' && l.previdenciaOficial > 0) ||
+        (l.tipo === 'rendimento_isento' && (l.natureza === 'aposentadoria_65' || l.natureza === 'doenca_grave'))),
   )
 }
 

@@ -85,6 +85,32 @@ describe('calcularDeclaracao', () => {
     expect(calcularDeclaracao(entrada, regras2025).deducoes.previdenciaPrivada).toBe(reais(5000))
   })
 
+  it('aposentado só com renda isenta também deduz PGBL', () => {
+    const entrada = entradaBase({
+      lancamentos: [
+        {
+          tipo: 'rendimento_isento',
+          natureza: 'aposentadoria_65',
+          beneficiarioCpf: CPF_TITULAR,
+          fonte: { documento: '11222333000181', nome: 'INSS' },
+          valor: reais(30000),
+        },
+        {
+          tipo: 'rendimento_pf',
+          natureza: 'aluguel',
+          beneficiarioCpf: CPF_TITULAR,
+          pagador: { documento: CPF_FILHA, nome: 'Inquilina' },
+          valor: reais(60000),
+          despesasAluguel: 0,
+          previdenciaOficial: 0,
+          carneLeaoPago: 0,
+        },
+        pagamento('previdencia_privada_pgbl', 3000),
+      ],
+    })
+    expect(calcularDeclaracao(entrada, regras2025).deducoes.previdenciaPrivada).toBe(reais(3000))
+  })
+
   it('aluguel de pessoa física entra líquido das despesas do locador e soma o carnê-leão pago', () => {
     const entrada = entradaBase({
       lancamentos: [{
