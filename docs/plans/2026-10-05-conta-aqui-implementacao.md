@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 78 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 84 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -343,6 +343,7 @@ export function salario(rendimentos: number, extras: Partial<LancamentoDo<'rendi
     impostoRetido: 0,
     decimoTerceiro: 0,
     impostoRetido13: 0,
+    aposentadoria: false,
     ...extras,
   }
 }
@@ -909,6 +910,8 @@ export const rendimentoPJ = z.object({
   impostoRetido: centavos,
   decimoTerceiro: centavos,
   impostoRetido13: centavos,
+  /** Informe de aposentadoria ou pensão (INSS ou regime próprio). Libera a dedução do PGBL sem contribuição oficial. */
+  aposentadoria: z.boolean(),
 })
 
 export const rendimentoPF = z.object({
@@ -1059,6 +1062,8 @@ git commit -m "feat(fiscal): esquemas de lançamento e entrada do motor"
 
 Esta é a peça central. Os testes têm valores conferidos à mão, com a conta escrita nos comentários.
 
+O PGBL só é dedutível para quem contribui para a previdência oficial ou é aposentado ou pensionista (Lei 9.532/1997, art. 11). A condição vale pessoa a pessoa. Por isso o informe de rendimentos tem o campo `aposentadoria`.
+
 **Arquivos:**
 - Criar: `shared/fiscal/calculo.ts`
 - Teste: `tests/fiscal/calculo.test.ts`
@@ -1115,8 +1120,10 @@ describe('calcularDeclaracao', () => {
     expect(r.recomendado).toBe('simplificado')
   })
 
-  it('educação respeita o limite por pessoa', () => {
-    const entrada = entradaBase({ lancamentos: [salario(80000), pagamento('instrucao', 10000)] })
+  it('educação respeita o limite por pessoa, somando os pagamentos dela', () => {
+    const entrada = entradaBase({
+      lancamentos: [salario(80000), pagamento('instrucao', 3000), pagamento('instrucao', 3000)],
+    })
     expect(calcularDeclaracao(entrada, regras2025).deducoes.educacao).toBe(reais(3561.5))
   })
 
@@ -1125,14 +1132,30 @@ describe('calcularDeclaracao', () => {
     expect(calcularDeclaracao(entrada, regras2025).deducoes.saude).toBe(reais(5000))
   })
 
-  it('PGBL limitado a 12% e só com previdência oficial', () => {
-    const comOficial = entradaBase({
+  it('PGBL limitado a 12% dos tributáveis', () => {
+    const entrada = entradaBase({
       lancamentos: [salario(100000, { previdenciaOficial: reais(9000) }), pagamento('previdencia_privada_pgbl', 20000)],
     })
-    expect(calcularDeclaracao(comOficial, regras2025).deducoes.previdenciaPrivada).toBe(reais(12000))
+    expect(calcularDeclaracao(entrada, regras2025).deducoes.previdenciaPrivada).toBe(reais(12000))
+  })
 
-    const semOficial = entradaBase({ lancamentos: [salario(100000), pagamento('previdencia_privada_pgbl', 20000)] })
-    expect(calcularDeclaracao(semOficial, regras2025).deducoes.previdenciaPrivada).toBe(0)
+  it('PGBL exige previdência oficial da própria pessoa, não de outro membro da família', () => {
+    const entrada = entradaBase({
+      dependentes: [{ cpf: CPF_FILHA, nome: 'Bia', dataNascimento: '2005-01-01', parentesco: 'filho_universitario_ate_24' }],
+      lancamentos: [
+        salario(100000),
+        salario(20000, { beneficiarioCpf: CPF_FILHA, previdenciaOficial: reais(1000) }),
+        pagamento('previdencia_privada_pgbl', 5000),
+      ],
+    })
+    expect(calcularDeclaracao(entrada, regras2025).deducoes.previdenciaPrivada).toBe(0)
+  })
+
+  it('aposentado deduz PGBL sem contribuir para a previdência oficial', () => {
+    const entrada = entradaBase({
+      lancamentos: [salario(100000, { aposentadoria: true }), pagamento('previdencia_privada_pgbl', 5000)],
+    })
+    expect(calcularDeclaracao(entrada, regras2025).deducoes.previdenciaPrivada).toBe(reais(5000))
   })
 
   it('aluguel de pessoa física entra líquido das despesas do locador e soma o carnê-leão pago', () => {
@@ -1153,10 +1176,18 @@ describe('calcularDeclaracao', () => {
     expect(r.totais.impostoPago).toBe(reais(500))
   })
 
-  it('13º e aplicações vão para exclusivos; isentos ficam fora da base', () => {
+  it('13º e aplicações vão para exclusivos, sem contar o IRRF deles como imposto pago', () => {
     const entrada = entradaBase({
       lancamentos: [
-        salario(60000, { decimoTerceiro: reais(5000) }),
+        salario(60000, { decimoTerceiro: reais(5000), impostoRetido13: reais(300) }),
+        {
+          tipo: 'rendimento_exclusivo',
+          natureza: 'aplicacoes_financeiras',
+          beneficiarioCpf: CPF_TITULAR,
+          fonte: { documento: '11222333000181', nome: 'Banco' },
+          valor: reais(2000),
+          impostoRetido: reais(300),
+        },
         {
           tipo: 'rendimento_isento',
           natureza: 'lucros_dividendos',
@@ -1167,7 +1198,35 @@ describe('calcularDeclaracao', () => {
       ],
     })
     const r = calcularDeclaracao(entrada, regras2025)
-    expect(r.totais).toMatchObject({ tributaveis: reais(60000), isentos: reais(40000), exclusivos: reais(5000) })
+    expect(r.totais).toEqual({ tributaveis: reais(60000), isentos: reais(40000), exclusivos: reais(7000), impostoPago: 0 })
+  })
+
+  it('soma rendimentos e imposto retido dos dependentes', () => {
+    const entrada = entradaBase({
+      dependentes: [{ cpf: CPF_FILHA, nome: 'Bia', dataNascimento: '2005-01-01', parentesco: 'filho_universitario_ate_24' }],
+      lancamentos: [
+        salario(60000, { impostoRetido: reais(2000) }),
+        salario(20000, { beneficiarioCpf: CPF_FILHA, impostoRetido: reais(100) }),
+      ],
+    })
+    expect(calcularDeclaracao(entrada, regras2025).totais).toMatchObject({ tributaveis: reais(80000), impostoPago: reais(2100) })
+  })
+
+  it('pensão alimentícia só entra no modelo completo', () => {
+    const entrada = entradaBase({ lancamentos: [salario(100000), pagamento('pensao_alimenticia', 30000)] })
+    const r = calcularDeclaracao(entrada, regras2025)
+    expect(r.deducoes.pensaoAlimenticia).toBe(reais(30000))
+    expect(r.simplificado.desconto).toBe(reais(16754.34))
+    expect(r.recomendado).toBe('completo')
+  })
+
+  it('deduções maiores que a renda zeram a base e devolvem todo o imposto pago', () => {
+    const entrada = entradaBase({
+      lancamentos: [salario(30000, { impostoRetido: reais(500) }), pagamento('hospital_clinica_laboratorio', 50000)],
+    })
+    const r = calcularDeclaracao(entrada, regras2025)
+    expect(r.completo.baseCalculo).toBe(0)
+    expect(r.completo.saldo).toBe(reais(-500))
   })
 })
 
@@ -1201,8 +1260,15 @@ describe('redução da Lei 15.270/2025 (2026)', () => {
   })
 
   it('calcula a redução sem erro de arredondamento', () => {
-    // 8.429,73 - 87.000 x 0,095575 = 8.429,73 - 8.315,025 = 114,705, que arredonda para 114,70
+    // 87.000 x 0,095575 = 8.315,025, arredondado para 8.315,03 antes de subtrair: 8.429,73 - 8.315,03 = 114,70.
+    // Confirmar com o programa do IRPF 2027 se a Receita arredonda o produto ou o resultado.
     expect(calcularReducao(reais(87000), reais(5000), regras2026)).toBe(reais(114.7))
+  })
+
+  it('segue a fórmula da lei logo acima de R$ 60 mil', () => {
+    // 8.429,73 - 60.000,01 x 0,095575 = 2.695,23, um pouco acima da redução máxima até R$ 60 mil
+    const r = calcularDeclaracao(entradaBase({ anoCalendario: 2026, lancamentos: [salario(60000.01)] }), regras2026)
+    expect(r.completo.reducao).toBe(reais(2695.23))
   })
 
   it('não reduz acima de R$ 88,2 mil e usa o novo limite do simplificado', () => {
@@ -1223,7 +1289,7 @@ Esperado: FAIL, porque `shared/fiscal/calculo.ts` não existe.
 ```ts
 import { percentual, somar, type Centavos } from './dinheiro'
 import type { DeclaracaoEntrada } from './entrada'
-import { doTipo, naturezasSaude, type LancamentoDo } from './lancamentos'
+import { doTipo, naturezasSaude, type Lancamento, type LancamentoDo } from './lancamentos'
 import type { RegrasAno } from './regras/tipos'
 import { impostoPelaTabela } from './tabela'
 
@@ -1265,6 +1331,18 @@ function liquido(p: LancamentoDo<'pagamento'>): Centavos {
   return Math.max(0, p.valor - p.reembolso)
 }
 
+/**
+ * PGBL só é dedutível para quem contribui para a previdência oficial ou é aposentado ou pensionista
+ * (Lei 9.532/1997, art. 11). A condição vale para cada pessoa, não para a família.
+ */
+export function pgblDedutivelPara(lancamentos: Lancamento[], cpf: string): boolean {
+  return lancamentos.some(
+    (l) =>
+      (l.tipo === 'rendimento_pj' && l.beneficiarioCpf === cpf && (l.previdenciaOficial > 0 || l.aposentadoria)) ||
+      (l.tipo === 'rendimento_pf' && l.beneficiarioCpf === cpf && l.previdenciaOficial > 0),
+  )
+}
+
 export function calcularReducao(tributaveis: Centavos, imposto: Centavos, regras: RegrasAno): Centavos {
   const r = regras.reducao
   if (!r || imposto <= 0) return 0
@@ -1287,13 +1365,18 @@ export function calcularDeducoes(entrada: DeclaracaoEntrada, tributaveis: Centav
   const pj = doTipo(lancamentos, 'rendimento_pj')
   const pf = doTipo(lancamentos, 'rendimento_pf')
   const pagamentos = doTipo(lancamentos, 'pagamento')
-  const daNatureza = (...naturezas: string[]) => pagamentos.filter((p) => naturezas.includes(p.natureza))
+  const daNatureza = (...naturezas: LancamentoDo<'pagamento'>['natureza'][]) =>
+    pagamentos.filter((p) => naturezas.includes(p.natureza))
 
   const previdenciaOficial = somar([...pj.map((l) => l.previdenciaOficial), ...pf.map((l) => l.previdenciaOficial)])
 
-  // PGBL só é dedutível para quem contribui para a previdência oficial, até 12% dos tributáveis.
-  const pgbl = somar(daNatureza('previdencia_privada_pgbl').map(liquido))
-  const previdenciaPrivada = previdenciaOficial > 0 ? Math.min(pgbl, percentual(tributaveis, regras.percentualPgbl)) : 0
+  // PGBL de quem tem direito, somado, até 12% dos tributáveis da declaração.
+  const pgbl = somar(
+    daNatureza('previdencia_privada_pgbl')
+      .filter((p) => pgblDedutivelPara(lancamentos, p.beneficiarioCpf))
+      .map(liquido),
+  )
+  const previdenciaPrivada = Math.min(pgbl, percentual(tributaveis, regras.percentualPgbl))
 
   const dependentes = entrada.dependentes.length * regras.deducaoPorDependente
 
@@ -1353,7 +1436,7 @@ export function calcularDeclaracao(entrada: DeclaracaoEntrada, regras: RegrasAno
 **Passo 4: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/calculo.test.ts`
-Esperado: PASS, 13 testes.
+Esperado: PASS, 19 testes.
 
 **Passo 5: Commit**
 
@@ -1421,6 +1504,10 @@ describe('gerarAlertas', () => {
   it('avisa PGBL sem previdência oficial', () => {
     const entrada = entradaBase({ lancamentos: [salario(100000), pagamento('previdencia_privada_pgbl', 1000)] })
     expect(codigos(entrada)).toContain('aviso:pgbl-sem-oficial')
+    const aposentado = entradaBase({
+      lancamentos: [salario(100000, { aposentadoria: true }), pagamento('previdencia_privada_pgbl', 1000)],
+    })
+    expect(codigos(aposentado)).not.toContain('aviso:pgbl-sem-oficial')
   })
 
   it('avisa variação patrimonial maior que a renda', () => {
@@ -1467,7 +1554,7 @@ Esperado: FAIL, porque `shared/fiscal/alertas.ts` não existe.
 **Passo 3: Implementar**
 
 ```ts
-import type { ResultadoCalculo } from './calculo'
+import { pgblDedutivelPara, type ResultadoCalculo } from './calculo'
 import { somar } from './dinheiro'
 import { cpfValido } from './documentos'
 import type { DeclaracaoEntrada } from './entrada'
@@ -1545,9 +1632,15 @@ export function gerarAlertas(
     }
   }
 
-  const temPgbl = entrada.lancamentos.some((l) => l.tipo === 'pagamento' && l.natureza === 'previdencia_privada_pgbl')
-  if (temPgbl && calculo.deducoes.previdenciaOficial === 0) {
-    avisa('pgbl-sem-oficial', 'PGBL só é dedutível para quem contribui para a previdência oficial. A dedução foi zerada.')
+  const nomes = new Map([entrada.titular, ...entrada.dependentes].map((p) => [p.cpf, p.nome]))
+  for (const l of entrada.lancamentos) {
+    if (l.tipo !== 'pagamento' || l.natureza !== 'previdencia_privada_pgbl') continue
+    if (!pgblDedutivelPara(entrada.lancamentos, l.beneficiarioCpf)) {
+      avisa(
+        'pgbl-sem-oficial',
+        `O PGBL de ${nomes.get(l.beneficiarioCpf) ?? l.beneficiarioCpf} não foi deduzido: a pessoa não contribuiu para a previdência oficial nem recebe aposentadoria ou pensão.`,
+      )
+    }
   }
 
   const variacao = somar(entrada.bens.map((b) => b.saldoAtual - b.saldoAnterior))
@@ -1963,6 +2056,7 @@ describe('formularios', () => {
       beneficiarioCpf: '529.982.247-25',
       'fonte.nome': 'Empresa Exemplo',
       'fonte.documento': '11.222.333/0001-81',
+      aposentadoria: 'nao',
       rendimentos: '100.000,50',
       previdenciaOficial: '9000',
       impostoRetido: '12000.10',
@@ -1974,6 +2068,7 @@ describe('formularios', () => {
       tipo: 'rendimento_pj',
       beneficiarioCpf: CPF_TITULAR,
       fonte: { nome: 'Empresa Exemplo', documento: CNPJ_EMPRESA },
+      aposentadoria: false,
       rendimentos: 10000050,
       previdenciaOficial: 900000,
       impostoRetido: 1200010,
@@ -2037,7 +2132,7 @@ import { normalizarDocumento } from './documentos'
 import type { Lancamento, TipoLancamento } from './lancamentos'
 import { NATUREZA } from './rotulos'
 
-export type TipoCampo = 'dinheiro' | 'dinheiro_com_sinal' | 'texto' | 'documento' | 'pessoa' | 'opcao' | 'mes' | 'data'
+export type TipoCampo = 'dinheiro' | 'dinheiro_com_sinal' | 'texto' | 'documento' | 'pessoa' | 'opcao' | 'sim_nao' | 'mes' | 'data'
 
 export interface CampoFormulario {
   /** Caminho no objeto do lançamento. Ex.: "fonte.documento". */
@@ -2070,6 +2165,7 @@ export const formularios: Formulario[] = [
     campos: [
       pessoa,
       ...fonte(),
+      { caminho: 'aposentadoria', rotulo: 'É aposentadoria ou pensão?', tipo: 'sim_nao', dica: 'Do INSS ou de regime próprio de servidor' },
       { caminho: 'rendimentos', rotulo: 'Total dos rendimentos', tipo: 'dinheiro', dica: 'Quadro 3, linha 1 do informe' },
       { caminho: 'previdenciaOficial', rotulo: 'Contribuição previdenciária oficial', tipo: 'dinheiro', dica: 'Quadro 3, linha 2' },
       { caminho: 'impostoRetido', rotulo: 'Imposto retido na fonte', tipo: 'dinheiro', dica: 'Quadro 3, linha 5' },
@@ -2179,6 +2275,8 @@ function converter(campo: CampoFormulario, bruto: string): unknown {
     case 'dinheiro':
     case 'dinheiro_com_sinal':
       return textoParaCentavos(texto)
+    case 'sim_nao':
+      return texto === 'sim'
     case 'mes':
       return Number(texto)
     case 'documento':
@@ -2238,7 +2336,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 67 testes em 9 arquivos.
+Esperado: PASS, 73 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -3064,7 +3162,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 78 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 79 testes em 14 arquivos.
+Esperado: PASS, 84 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 85 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -3591,6 +3689,7 @@ function limpar() {
     props.formulario.campos.map((c) => {
       if (c.tipo === 'opcao') return [c.caminho, c.opcoes![0]!.valor]
       if (c.tipo === 'pessoa') return [c.caminho, props.pessoas[0]?.cpf ?? '']
+      if (c.tipo === 'sim_nao') return [c.caminho, 'nao']
       if (c.tipo === 'mes') return [c.caminho, '1']
       return [c.caminho, '']
     }),
@@ -3620,6 +3719,10 @@ async function salvar() {
       </select>
       <select v-else-if="campo.tipo === 'pessoa'" v-model="valores[campo.caminho]">
         <option v-for="p in pessoas" :key="p.cpf" :value="p.cpf">{{ p.nome }}</option>
+      </select>
+      <select v-else-if="campo.tipo === 'sim_nao'" v-model="valores[campo.caminho]">
+        <option value="nao">Não</option>
+        <option value="sim">Sim</option>
       </select>
       <select v-else-if="campo.tipo === 'mes'" v-model="valores[campo.caminho]">
         <option v-for="(nome, i) in MESES" :key="nome" :value="String(i + 1)">{{ nome }}</option>
@@ -4134,7 +4237,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 78 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 84 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
