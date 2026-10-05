@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 128 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 129 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -3493,6 +3493,16 @@ describe('análise', () => {
     const painel = painelDaFamilia(db)
     expect(painel.find((p) => p.titular === 'Caio')!.bloqueantes).toBe(1)
     expect(painel.find((p) => p.titular === 'Ana')!.bloqueantes).toBe(1)
+    expect(analisar(db, daAna.id).alertas.map((a) => a.codigo)).toContain('cpf-duplicado')
+  })
+
+  it('a mesma família em anos diferentes não gera bloqueio', () => {
+    const { ana, bia } = familia(db)
+    for (const ano of [2025, 2026]) {
+      const d = criarDeclaracao(db, { pessoaId: ana.id, anoCalendario: ano })
+      adicionarDependente(db, d.id, { pessoaId: bia.id, parentesco: 'filho_ate_21' })
+    }
+    expect(painelDaFamilia(db).map((p) => p.bloqueantes)).toEqual([0, 0])
   })
 })
 ```
@@ -3573,7 +3583,7 @@ export function painelDaFamilia(db: BancoDeDados) {
 **Passo 4: Rodar e ver passar**
 
 Rode: `npx vitest run tests/server/analise.test.ts`
-Esperado: PASS, 2 testes.
+Esperado: PASS, 3 testes.
 
 **Passo 5: Commit**
 
@@ -3584,7 +3594,7 @@ git commit -m "feat(db): análise da declaração e painel da família"
 
 ### Tarefa 16: Backup
 
-O backup usa `VACUUM INTO`, que gera uma cópia consistente mesmo com o app aberto.
+O backup usa `VACUUM INTO`, que gera uma cópia consistente mesmo com o app aberto. A cópia passa por uma pasta temporária privada, criada com `mkdtempSync`, porque tem CPFs e rendimentos.
 
 **Arquivos:**
 - Criar: `server/repositorio/backup.ts`
@@ -3593,20 +3603,37 @@ O backup usa `VACUUM INTO`, que gera uma cópia consistente mesmo com o app aber
 **Passo 1: Escrever o teste**
 
 ```ts
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { criarBanco } from '../../server/db/cliente'
 import { exportarBackup } from '../../server/repositorio/backup'
 import { criarPessoa } from '../../server/repositorio/pessoas'
 import { CPF_TITULAR } from '../fiscal/fixtures'
 
+const pastas: string[] = []
+afterEach(() => {
+  for (const p of pastas.splice(0)) rmSync(p, { recursive: true, force: true })
+})
+
+const restosDeBackup = () => readdirSync(tmpdir()).filter((n) => n.startsWith('conta-aqui-backup-'))
+
 describe('backup', () => {
-  it('exporta um arquivo SQLite com os dados', () => {
-    const db = criarBanco(':memory:')
+  it('exporta uma cópia do banco aberto em disco e não deixa arquivos temporários', () => {
+    const pasta = mkdtempSync(join(tmpdir(), 'conta-aqui-teste-'))
+    pastas.push(pasta)
+    const db = criarBanco(join(pasta, 'banco.sqlite'))
     criarPessoa(db, { nome: 'Ana', cpf: CPF_TITULAR, dataNascimento: '1985-03-10' })
+    const antes = restosDeBackup()
 
     const copia = new Database(exportarBackup(db))
     expect(copia.prepare('select nome from pessoas').get()).toEqual({ nome: 'Ana' })
+    copia.close()
+    db.$client.close()
+
+    expect(restosDeBackup()).toEqual(antes)
   })
 })
 ```
@@ -3619,19 +3646,23 @@ Esperado: FAIL, porque `server/repositorio/backup.ts` não existe.
 **Passo 3: Implementar**
 
 ```ts
-import { readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BancoDeDados } from '../db/cliente'
 
-/** Gera uma cópia consistente do banco, mesmo com o app aberto, e devolve os bytes. */
+/**
+ * Gera uma cópia consistente do banco, mesmo com o app aberto, e devolve os bytes.
+ * A cópia passa por uma pasta temporária privada (permissão 0700), porque tem CPFs e rendimentos.
+ */
 export function exportarBackup(db: BancoDeDados): Buffer {
-  const destino = join(tmpdir(), `conta-aqui-backup-${process.pid}-${Date.now()}.sqlite`)
+  const pasta = mkdtempSync(join(tmpdir(), 'conta-aqui-backup-'))
   try {
+    const destino = join(pasta, 'backup.sqlite')
     db.$client.prepare('VACUUM INTO ?').run(destino)
     return readFileSync(destino)
   } finally {
-    rmSync(destino, { force: true })
+    rmSync(pasta, { recursive: true, force: true })
   }
 }
 ```
@@ -3639,7 +3670,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 128 testes em 14 arquivos. Se o caso real da Tarefa 11 já existir, são 129 testes em 15 arquivos.
+Esperado: PASS, 129 testes em 14 arquivos. Se o caso real da Tarefa 11 já existir, são 130 testes em 15 arquivos.
 
 **Passo 5: Commit**
 
@@ -3656,7 +3687,7 @@ Arquivos em `server/utils` são importados automaticamente pelo Nuxt nas rotas, 
 
 **Arquivos:**
 - Criar: `server/utils/banco.ts`, `server/utils/rota.ts`
-- Criar: as 14 rotas listadas no Passo 3
+- Criar: as 15 rotas listadas no Passo 3
 
 **Passo 1: Utilitário do banco**
 
@@ -4887,7 +4918,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 128 passando em 14 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 129 passando em 14 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
