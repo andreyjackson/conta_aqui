@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 84 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 85 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -1158,6 +1158,32 @@ describe('calcularDeclaracao', () => {
     expect(calcularDeclaracao(entrada, regras2025).deducoes.previdenciaPrivada).toBe(reais(5000))
   })
 
+  it('aposentado só com renda isenta também deduz PGBL', () => {
+    const entrada = entradaBase({
+      lancamentos: [
+        {
+          tipo: 'rendimento_isento',
+          natureza: 'aposentadoria_65',
+          beneficiarioCpf: CPF_TITULAR,
+          fonte: { documento: '11222333000181', nome: 'INSS' },
+          valor: reais(30000),
+        },
+        {
+          tipo: 'rendimento_pf',
+          natureza: 'aluguel',
+          beneficiarioCpf: CPF_TITULAR,
+          pagador: { documento: CPF_FILHA, nome: 'Inquilina' },
+          valor: reais(60000),
+          despesasAluguel: 0,
+          previdenciaOficial: 0,
+          carneLeaoPago: 0,
+        },
+        pagamento('previdencia_privada_pgbl', 3000),
+      ],
+    })
+    expect(calcularDeclaracao(entrada, regras2025).deducoes.previdenciaPrivada).toBe(reais(3000))
+  })
+
   it('aluguel de pessoa física entra líquido das despesas do locador e soma o carnê-leão pago', () => {
     const entrada = entradaBase({
       lancamentos: [{
@@ -1334,12 +1360,16 @@ function liquido(p: LancamentoDo<'pagamento'>): Centavos {
 /**
  * PGBL só é dedutível para quem contribui para a previdência oficial ou é aposentado ou pensionista
  * (Lei 9.532/1997, art. 11). A condição vale para cada pessoa, não para a família.
+ * A aposentadoria aparece como informe marcado ou como parcela isenta de aposentado.
+ * TODO: a Receita também aceita PGBL pago para dependente de até 16 anos sem renda própria.
  */
 export function pgblDedutivelPara(lancamentos: Lancamento[], cpf: string): boolean {
   return lancamentos.some(
     (l) =>
-      (l.tipo === 'rendimento_pj' && l.beneficiarioCpf === cpf && (l.previdenciaOficial > 0 || l.aposentadoria)) ||
-      (l.tipo === 'rendimento_pf' && l.beneficiarioCpf === cpf && l.previdenciaOficial > 0),
+      l.beneficiarioCpf === cpf &&
+      ((l.tipo === 'rendimento_pj' && (l.previdenciaOficial > 0 || l.aposentadoria)) ||
+        (l.tipo === 'rendimento_pf' && l.previdenciaOficial > 0) ||
+        (l.tipo === 'rendimento_isento' && (l.natureza === 'aposentadoria_65' || l.natureza === 'doenca_grave'))),
   )
 }
 
@@ -1436,7 +1466,7 @@ export function calcularDeclaracao(entrada: DeclaracaoEntrada, regras: RegrasAno
 **Passo 4: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/calculo.test.ts`
-Esperado: PASS, 19 testes.
+Esperado: PASS, 20 testes.
 
 **Passo 5: Commit**
 
@@ -2336,7 +2366,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 73 testes em 9 arquivos.
+Esperado: PASS, 74 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -3162,7 +3192,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 84 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 85 testes em 14 arquivos.
+Esperado: PASS, 85 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 86 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -4237,7 +4267,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 84 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 85 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
@@ -4269,3 +4299,4 @@ Fora deste plano, na ordem sugerida pelo design:
 1. Leitura de PDF dos informes por IA, com revisão humana antes de gravar.
 2. Acompanhamento mensal: carnê-leão, DARF de renda variável e alertas de prazo.
 3. Reaproveitar fontes pagadoras e prestadores entre anos.
+4. Deduzir PGBL pago para dependente de até 16 anos sem renda própria, que a Receita aceita. Hoje o app deixa essa dedução de fora.
