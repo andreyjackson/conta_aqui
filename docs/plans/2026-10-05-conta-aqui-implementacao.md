@@ -14,7 +14,7 @@
 
 ## Antes de começar
 
-Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 85 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
+Todo o código deste plano foi executado num protótipo antes de ser escrito aqui. No fim, o protótipo tinha 92 testes unitários passando, nenhum erro de tipos, 2 testes de navegador passando e o build de produção funcionando. Siga os arquivos exatamente como estão. Se um teste falhar de um jeito diferente do esperado, pare e investigue antes de seguir.
 
 **Convenções do projeto:**
 
@@ -22,7 +22,7 @@ Todo o código deste plano foi executado num protótipo antes de ser escrito aqu
 - **Código e textos em português.** Nomes de funções, variáveis, mensagens e testes.
 - **O motor fiscal não importa nada do Nuxt.** Ele usa imports relativos e roda direto no Vitest.
 - **Erros de negócio usam `ErroNegocio`.** As rotas transformam esse erro na resposta HTTP certa.
-- **Rode `npx nuxi typecheck` antes de cada commit.** O Vitest não confere tipos, então um erro de tipo passa nos testes.
+- **Rode `npm run typecheck` antes de cada commit.** O Vitest não confere tipos, então um erro de tipo passa nos testes. O comando confere o app, o servidor, o motor e os testes.
 - **Um commit por tarefa.**
 
 **Skills relacionados:** @test-driven-development para o ciclo de cada tarefa, @requesting-code-review ao fim de cada fase e @finishing-a-development-branch no final.
@@ -64,7 +64,7 @@ conta aqui/
 Hoje a pasta do projeto está dentro do repositório Git da pasta pessoal. O plano usa worktrees e branches, então o projeto ganha um repositório só dele.
 
 **Arquivos:**
-- Criar: `package.json`, `nuxt.config.ts`, `tsconfig.json`, `vitest.config.ts`, `.gitignore`
+- Criar: `package.json`, `nuxt.config.ts`, `tsconfig.json`, `tsconfig.tests.json`, `vitest.config.ts`, `.gitignore`
 
 **Passo 1: Criar o repositório**
 
@@ -93,6 +93,7 @@ Esperado: `Initialized empty Git repository`.
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "typecheck": "nuxi typecheck && tsc -p tsconfig.tests.json",
     "db:generate": "drizzle-kit generate"
   }
 }
@@ -125,6 +126,16 @@ export default defineNuxtConfig({
     { "path": "./.nuxt/tsconfig.shared.json" },
     { "path": "./.nuxt/tsconfig.node.json" }
   ]
+}
+```
+
+`tsconfig.tests.json`, que confere os tipos dos testes. As configurações geradas pelo Nuxt não incluem a pasta `tests`:
+
+```json
+{
+  "extends": "./.nuxt/tsconfig.server.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["tests/fiscal/**/*.ts", "tests/server/**/*.ts"]
 }
 ```
 
@@ -187,7 +198,7 @@ Esperado: `No test files found`. Ainda não há testes.
 **Passo 5: Commit**
 
 ```bash
-git add package.json package-lock.json nuxt.config.ts tsconfig.json vitest.config.ts .gitignore docs
+git add package.json package-lock.json nuxt.config.ts tsconfig.json tsconfig.tests.json vitest.config.ts .gitignore docs
 git commit -m "chore: cria projeto Nuxt do Conta Aqui"
 ```
 
@@ -1481,6 +1492,8 @@ git commit -m "feat(fiscal): cálculo dos modelos completo e simplificado"
 
 Bloqueantes impedem a entrega. Avisos pedem conferência.
 
+O aviso de variação patrimonial compara o crescimento dos bens com os recursos do ano: rendimentos e ganhos líquidos, menos imposto pago, previdência oficial e pagamentos informados. Alertas repetidos aparecem uma vez só.
+
 **Arquivos:**
 - Criar: `shared/fiscal/alertas.ts`
 - Teste: `tests/fiscal/alertas.test.ts`
@@ -1493,13 +1506,24 @@ import { gerarAlertas, idadeEm31Dez } from '../../shared/fiscal/alertas'
 import { calcularDeclaracao } from '../../shared/fiscal/calculo'
 import { reais } from '../../shared/fiscal/dinheiro'
 import type { DeclaracaoEntrada } from '../../shared/fiscal/entrada'
+import type { LancamentoDo } from '../../shared/fiscal/lancamentos'
 import { obterRegras } from '../../shared/fiscal/regras'
-import { CPF_FILHA, CPF_FILHO, entradaBase, pagamento, salario } from './fixtures'
+import { CPF_FILHA, CPF_FILHO, CPF_TITULAR, entradaBase, pagamento, salario } from './fixtures'
 
-function codigos(entrada: DeclaracaoEntrada, cpfsEmOutrasDeclaracoes: string[] = []) {
+function alertas(entrada: DeclaracaoEntrada, cpfsEmOutrasDeclaracoes: string[] = []) {
   const regras = { ...obterRegras(entrada.anoCalendario), pendenteVerificacao: false }
   const calculo = calcularDeclaracao(entrada, regras)
-  return gerarAlertas(entrada, calculo, regras, { cpfsEmOutrasDeclaracoes }).map((a) => `${a.nivel}:${a.codigo}`)
+  return gerarAlertas(entrada, calculo, regras, { cpfsEmOutrasDeclaracoes })
+}
+
+function codigos(entrada: DeclaracaoEntrada, cpfsEmOutrasDeclaracoes: string[] = []) {
+  return alertas(entrada, cpfsEmOutrasDeclaracoes).map((a) => `${a.nivel}:${a.codigo}`)
+}
+
+const filha = { cpf: CPF_FILHA, nome: 'Bia', dataNascimento: '2012-01-01', parentesco: 'filho_ate_21' as const }
+
+function bolsa(mes: number, mercado: LancamentoDo<'renda_variavel'>['mercado'], resultado: number): LancamentoDo<'renda_variavel'> {
+  return { tipo: 'renda_variavel', mes, mercado, resultado: reais(resultado), impostoPago: 0 }
 }
 
 describe('gerarAlertas', () => {
@@ -1510,66 +1534,123 @@ describe('gerarAlertas', () => {
   it('avisa quando as regras do ano não foram conferidas', () => {
     const entrada = entradaBase({ anoCalendario: 2026 })
     const regras = obterRegras(2026)
-    const alertas = gerarAlertas(entrada, calcularDeclaracao(entrada, regras), regras, { cpfsEmOutrasDeclaracoes: [] })
-    expect(alertas.map((a) => a.codigo)).toContain('regras-nao-conferidas')
+    const lista = gerarAlertas(entrada, calcularDeclaracao(entrada, regras), regras, { cpfsEmOutrasDeclaracoes: [] })
+    expect(lista.map((a) => a.codigo)).toContain('regras-nao-conferidas')
   })
 
   it('bloqueia dependente que já está em outra declaração do ano', () => {
-    const entrada = entradaBase({
-      dependentes: [{ cpf: CPF_FILHA, nome: 'Bia', dataNascimento: '2012-01-01', parentesco: 'filho_ate_21' }],
-    })
-    expect(codigos(entrada, [CPF_FILHA])).toContain('bloqueante:cpf-duplicado')
+    expect(codigos(entradaBase({ dependentes: [filha] }), [CPF_FILHA])).toContain('bloqueante:cpf-duplicado')
   })
 
-  it('bloqueia filho acima da idade limite', () => {
-    const entrada = entradaBase({
+  it('bloqueia filho acima da idade limite e aceita quem está no limite', () => {
+    const velho = entradaBase({
       dependentes: [{ cpf: CPF_FILHO, nome: 'Caio', dataNascimento: '2000-06-01', parentesco: 'filho_ate_21' }],
     })
-    expect(codigos(entrada)).toContain('bloqueante:idade-dependente')
+    expect(codigos(velho)).toContain('bloqueante:idade-dependente')
+
+    const noLimite = entradaBase({
+      dependentes: [{ cpf: CPF_FILHO, nome: 'Caio', dataNascimento: '2001-06-01', parentesco: 'filho_universitario_ate_24' }],
+    })
+    expect(codigos(noLimite)).not.toContain('bloqueante:idade-dependente')
   })
 
-  it('bloqueia lançamento de quem não está na declaração', () => {
-    const entrada = entradaBase({ lancamentos: [pagamento('medico', 100, { beneficiarioCpf: CPF_FILHO })] })
-    expect(codigos(entrada)).toContain('bloqueante:beneficiario-fora')
+  it('lembra de informar rendimentos de dependente sem nenhum rendimento lançado', () => {
+    expect(codigos(entradaBase({ dependentes: [filha] }))).toContain('aviso:renda-dependente')
+
+    const comRenda = entradaBase({ dependentes: [filha], lancamentos: [salario(6000, { beneficiarioCpf: CPF_FILHA })] })
+    expect(codigos(comRenda)).not.toContain('aviso:renda-dependente')
   })
 
-  it('avisa PGBL sem previdência oficial', () => {
+  it('mostra o limite de renda dos pais em reais', () => {
+    const entrada = entradaBase({
+      dependentes: [{ cpf: CPF_FILHO, nome: 'Seu José', dataNascimento: '1950-01-01', parentesco: 'pais_avos' }],
+    })
+    const aviso = alertas(entrada).find((a) => a.codigo === 'renda-pais')!
+    expect(aviso.mensagem).toContain('R$ 28.467,20')
+  })
+
+  it('bloqueia lançamento de quem não está na declaração, uma vez só', () => {
+    const entrada = entradaBase({
+      lancamentos: [pagamento('medico', 100, { beneficiarioCpf: CPF_FILHO }), pagamento('medico', 200, { beneficiarioCpf: CPF_FILHO })],
+    })
+    expect(codigos(entrada).filter((c) => c === 'bloqueante:beneficiario-fora')).toHaveLength(1)
+  })
+
+  it('bloqueia reembolso maior que o valor pago', () => {
+    const entrada = entradaBase({ lancamentos: [pagamento('plano_saude', 100, { reembolso: reais(150) })] })
+    expect(codigos(entrada)).toContain('bloqueante:reembolso-maior')
+  })
+
+  it('avisa PGBL sem previdência oficial, mas não para aposentado', () => {
     const entrada = entradaBase({ lancamentos: [salario(100000), pagamento('previdencia_privada_pgbl', 1000)] })
     expect(codigos(entrada)).toContain('aviso:pgbl-sem-oficial')
+
     const aposentado = entradaBase({
       lancamentos: [salario(100000, { aposentadoria: true }), pagamento('previdencia_privada_pgbl', 1000)],
     })
     expect(codigos(aposentado)).not.toContain('aviso:pgbl-sem-oficial')
   })
 
-  it('avisa variação patrimonial maior que a renda', () => {
+  it('avisa carnê-leão não pago', () => {
     const entrada = entradaBase({
-      lancamentos: [salario(50000)],
-      bens: [{ grupo: '01', codigo: '11', descricao: 'Apartamento', saldoAnterior: 0, saldoAtual: reais(300000) }],
+      lancamentos: [{
+        tipo: 'rendimento_pf', natureza: 'aluguel', beneficiarioCpf: CPF_TITULAR,
+        pagador: { documento: CPF_FILHA, nome: 'Inquilina' },
+        valor: reais(12000), despesasAluguel: 0, previdenciaOficial: 0, carneLeaoPago: 0,
+      }],
     })
-    expect(codigos(entrada)).toContain('aviso:variacao-patrimonial')
+    expect(codigos(entrada)).toContain('aviso:carne-leao')
   })
 
-  it('avisa carnê-leão não pago e ganho de capital', () => {
-    const entrada = entradaBase({
-      lancamentos: [
-        {
-          tipo: 'rendimento_pf', natureza: 'aluguel', beneficiarioCpf: '52998224725',
-          pagador: { documento: CPF_FILHA, nome: 'Inquilina' },
-          valor: reais(12000), despesasAluguel: 0, previdenciaOficial: 0, carneLeaoPago: 0,
-        },
-        {
-          tipo: 'ganho_capital', descricao: 'Venda do carro', dataAlienacao: '2025-05-10',
-          valorAlienacao: reais(80000), custoAquisicao: reais(60000), impostoPago: 0,
-        },
-      ],
+  it('avisa GCAP só quando a venda teve ganho', () => {
+    const venda = (valorAlienacao: number): LancamentoDo<'ganho_capital'> => ({
+      tipo: 'ganho_capital', descricao: 'Venda do carro', dataAlienacao: '2025-05-10',
+      valorAlienacao: reais(valorAlienacao), custoAquisicao: reais(60000), impostoPago: 0,
     })
-    expect(codigos(entrada)).toEqual(expect.arrayContaining(['aviso:carne-leao', 'aviso:gcap']))
+    expect(codigos(entradaBase({ lancamentos: [salario(60000), venda(80000)] }))).toContain('aviso:gcap')
+    expect(codigos(entradaBase({ lancamentos: [salario(60000), venda(40000)] }))).not.toContain('aviso:gcap')
   })
 
-  it('avisa renda acima do limite de altas rendas em 2026', () => {
-    const entrada = entradaBase({ anoCalendario: 2026, lancamentos: [salario(700000)] })
-    expect(codigos(entrada)).toContain('aviso:altas-rendas')
+  it('avisa lucro em bolsa sem DARF, com mensagem cuidadosa para operações comuns', () => {
+    const lista = alertas(entradaBase({ lancamentos: [salario(60000), bolsa(3, 'comum', 5000), bolsa(4, 'day_trade', 3000)] }))
+    const mensagens = lista.filter((a) => a.codigo === 'darf-renda-variavel').map((a) => a.mensagem)
+    expect(mensagens).toHaveLength(2)
+    expect(mensagens[0]).toContain('até R$ 20 mil')
+    expect(mensagens[1]).toContain('prejuízos anteriores')
+  })
+
+  describe('variação patrimonial', () => {
+    it('avisa quando o patrimônio cresce mais que a renda', () => {
+      const entrada = entradaBase({
+        lancamentos: [salario(50000)],
+        bens: [{ grupo: '01', codigo: '11', descricao: 'Apartamento', saldoAnterior: 0, saldoAtual: reais(300000) }],
+      })
+      expect(codigos(entrada)).toContain('aviso:variacao-patrimonial')
+    })
+
+    it('conta ganhos em bolsa como renda, sem alarme falso para investidor', () => {
+      const entrada = entradaBase({
+        lancamentos: [salario(60000), bolsa(6, 'comum', 50000)],
+        bens: [{ grupo: '03', codigo: '01', descricao: 'Ações', saldoAnterior: reais(100000), saldoAtual: reais(200000) }],
+      })
+      expect(codigos(entrada)).not.toContain('aviso:variacao-patrimonial')
+    })
+
+    it('desconta imposto pago, INSS e despesas informadas', () => {
+      const entrada = entradaBase({
+        lancamentos: [
+          salario(100000, { previdenciaOficial: reais(10000), impostoRetido: reais(12000) }),
+          pagamento('hospital_clinica_laboratorio', 50000),
+        ],
+        bens: [{ grupo: '06', codigo: '01', descricao: 'Conta corrente', saldoAnterior: 0, saldoAtual: reais(60000) }],
+      })
+      expect(codigos(entrada)).toContain('aviso:variacao-patrimonial')
+    })
+  })
+
+  it('avisa renda acima do limite de altas rendas só a partir de 2026', () => {
+    expect(codigos(entradaBase({ anoCalendario: 2026, lancamentos: [salario(700000)] }))).toContain('aviso:altas-rendas')
+    expect(codigos(entradaBase({ lancamentos: [salario(700000)] }))).not.toContain('aviso:altas-rendas')
   })
 
   it('calcula a idade em 31 de dezembro', () => {
@@ -1587,9 +1668,10 @@ Esperado: FAIL, porque `shared/fiscal/alertas.ts` não existe.
 
 ```ts
 import { pgblDedutivelPara, type ResultadoCalculo } from './calculo'
-import { somar } from './dinheiro'
+import { formatarReais, somar, type Centavos } from './dinheiro'
 import { cpfValido } from './documentos'
-import type { DeclaracaoEntrada } from './entrada'
+import type { DeclaracaoEntrada, Parentesco } from './entrada'
+import { doTipo } from './lancamentos'
 import type { RegrasAno } from './regras/tipos'
 
 export interface Alerta {
@@ -1608,7 +1690,30 @@ export function idadeEm31Dez(dataNascimento: string, ano: number): number {
   return ano - Number(dataNascimento.slice(0, 4))
 }
 
-const LIMITE_IDADE: Partial<Record<string, number>> = { filho_ate_21: 21, filho_universitario_ate_24: 24 }
+const LIMITE_IDADE: Partial<Record<Parentesco, number>> = { filho_ate_21: 21, filho_universitario_ate_24: 24 }
+
+const MERCADO = { comum: 'operações comuns', day_trade: 'day trade', fii: 'fundos imobiliários' } as const
+
+/**
+ * Dinheiro que entrou e ficou disponível no ano, para comparar com o crescimento do patrimônio.
+ * Soma rendimentos e ganhos líquidos. Tira o imposto pago, a previdência oficial e os pagamentos informados.
+ */
+export function recursosDoAno(entrada: DeclaracaoEntrada, calculo: ResultadoCalculo): Centavos {
+  const l = entrada.lancamentos
+  const { tributaveis, isentos, exclusivos, impostoPago } = calculo.totais
+  const entradas =
+    tributaveis +
+    isentos +
+    exclusivos +
+    somar(doTipo(l, 'renda_variavel').map((x) => x.resultado - x.impostoPago)) +
+    somar(doTipo(l, 'ganho_capital').map((x) => x.valorAlienacao - x.custoAquisicao - x.impostoPago))
+  const saidas =
+    impostoPago +
+    calculo.deducoes.previdenciaOficial +
+    somar(doTipo(l, 'rendimento_pj').map((x) => x.impostoRetido13)) +
+    somar(doTipo(l, 'pagamento').map((x) => Math.max(0, x.valor - x.reembolso)))
+  return entradas - saidas
+}
 
 export function gerarAlertas(
   entrada: DeclaracaoEntrada,
@@ -1620,6 +1725,7 @@ export function gerarAlertas(
   const bloqueia = (codigo: string, mensagem: string) => alertas.push({ nivel: 'bloqueante', codigo, mensagem })
   const avisa = (codigo: string, mensagem: string) => alertas.push({ nivel: 'aviso', codigo, mensagem })
   const ano = entrada.anoCalendario
+  const nomes = new Map([entrada.titular, ...entrada.dependentes].map((p) => [p.cpf, p.nome]))
 
   if (regras.pendenteVerificacao) {
     avisa('regras-nao-conferidas', `Os valores das regras de ${ano} ainda não foram conferidos com as fontes oficiais da Receita.`)
@@ -1634,6 +1740,7 @@ export function gerarAlertas(
     }
   }
 
+  const limiteIsencao = regras.tabelaAnual[0]!.ate!
   for (const d of entrada.dependentes) {
     if (!cpfValido(d.cpf)) bloqueia('cpf-dependente', `CPF do dependente ${d.nome} é inválido.`)
     const limite = LIMITE_IDADE[d.parentesco]
@@ -1642,7 +1749,19 @@ export function gerarAlertas(
       bloqueia('idade-dependente', `${d.nome} tem ${idade} anos em 31/12/${ano}, acima do limite de ${limite} anos para esse tipo de dependente.`)
     }
     if (d.parentesco === 'pais_avos') {
-      avisa('renda-pais', `${d.nome} só pode ser dependente se recebeu rendimentos até o limite de isenção do ano. Confira.`)
+      avisa(
+        'renda-pais',
+        `${d.nome} só pode ser dependente se recebeu até ${formatarReais(limiteIsencao)} em ${ano}, somando rendimentos tributáveis ou não, inclusive aposentadoria. Confira.`,
+      )
+    }
+    const temRendimento = entrada.lancamentos.some(
+      (l) => l.tipo.startsWith('rendimento_') && 'beneficiarioCpf' in l && l.beneficiarioCpf === d.cpf,
+    )
+    if (!temRendimento) {
+      avisa(
+        'renda-dependente',
+        `Se ${d.nome} teve algum rendimento em ${ano} (salário, estágio, pensão ou aplicações), ele precisa entrar nesta declaração.`,
+      )
     }
   }
 
@@ -1653,47 +1772,53 @@ export function gerarAlertas(
     if (l.tipo === 'pagamento' && l.reembolso > l.valor) {
       bloqueia('reembolso-maior', `O reembolso do pagamento a ${l.prestador.nome} é maior que o valor pago.`)
     }
-    if (l.tipo === 'rendimento_pf' && l.valor > 0 && l.carneLeaoPago === 0) {
-      avisa('carne-leao', `Recebimento de ${l.pagador.nome} (pessoa física) sem carnê-leão pago. Confira se o imposto mensal era devido.`)
-    }
-    if (l.tipo === 'renda_variavel' && l.resultado > 0 && l.impostoPago === 0 && l.mercado !== 'comum') {
-      avisa('darf-renda-variavel', `Lucro em ${l.mercado === 'fii' ? 'FII' : 'day trade'} no mês ${l.mes} sem DARF pago.`)
-    }
-    if (l.tipo === 'ganho_capital') {
-      avisa('gcap', `A venda "${l.descricao}" precisa ser apurada no programa GCAP da Receita e importada na declaração.`)
-    }
-  }
-
-  const nomes = new Map([entrada.titular, ...entrada.dependentes].map((p) => [p.cpf, p.nome]))
-  for (const l of entrada.lancamentos) {
-    if (l.tipo !== 'pagamento' || l.natureza !== 'previdencia_privada_pgbl') continue
-    if (!pgblDedutivelPara(entrada.lancamentos, l.beneficiarioCpf)) {
+    if (l.tipo === 'pagamento' && l.natureza === 'previdencia_privada_pgbl' && !pgblDedutivelPara(entrada.lancamentos, l.beneficiarioCpf)) {
       avisa(
         'pgbl-sem-oficial',
         `O PGBL de ${nomes.get(l.beneficiarioCpf) ?? l.beneficiarioCpf} não foi deduzido: a pessoa não contribuiu para a previdência oficial nem recebe aposentadoria ou pensão.`,
       )
     }
+    if (l.tipo === 'rendimento_pf' && l.valor > 0 && l.carneLeaoPago === 0) {
+      avisa('carne-leao', `Recebimento de ${l.pagador.nome} (pessoa física) sem carnê-leão pago. Confira se o imposto mensal era devido.`)
+    }
+    if (l.tipo === 'renda_variavel' && l.resultado > 0 && l.impostoPago === 0) {
+      avisa(
+        'darf-renda-variavel',
+        l.mercado === 'comum'
+          ? `Lucro em operações comuns no mês ${l.mes} sem DARF. Só é isento se o total vendido em ações no mês ficou até R$ 20 mil, e ETFs, BDRs, opções e futuros não têm isenção. Confira.`
+          : `Lucro em ${MERCADO[l.mercado]} no mês ${l.mes} sem DARF pago. Confira se havia imposto devido: prejuízos anteriores do mesmo mercado compensam o lucro.`,
+      )
+    }
+    if (l.tipo === 'ganho_capital' && l.valorAlienacao > l.custoAquisicao) {
+      avisa('gcap', `A venda "${l.descricao}" teve ganho e precisa ser apurada no programa GCAP da Receita e importada na declaração.`)
+    }
   }
 
   const variacao = somar(entrada.bens.map((b) => b.saldoAtual - b.saldoAnterior))
-  const { tributaveis, isentos, exclusivos } = calculo.totais
-  const rendaDisponivel = tributaveis + isentos + exclusivos - calculo.completo.impostoDevido
-  if (variacao > rendaDisponivel) {
+  if (variacao > recursosDoAno(entrada, calculo)) {
     avisa('variacao-patrimonial', 'O patrimônio cresceu mais que a renda declarada. Isso costuma levar à malha fina. Confira bens e rendimentos.')
   }
 
+  const { tributaveis, isentos, exclusivos } = calculo.totais
   if (regras.limiteAltasRendas !== null && tributaveis + isentos + exclusivos > regras.limiteAltasRendas) {
-    avisa('altas-rendas', 'A renda total passa do limite da tributação mínima de altas rendas. Este app não calcula esse imposto. Procure um contador.')
+    avisa('altas-rendas', 'A renda total pode passar do limite da tributação mínima de altas rendas. Este app não calcula esse imposto. Procure um contador.')
   }
 
-  return alertas
+  // Lançamentos repetidos geram o mesmo alerta. Mostra cada um uma vez só.
+  const vistos = new Set<string>()
+  return alertas.filter((a) => {
+    const chave = `${a.codigo}|${a.mensagem}`
+    if (vistos.has(chave)) return false
+    vistos.add(chave)
+    return true
+  })
 }
 ```
 
 **Passo 4: Rodar e ver passar**
 
 Rode: `npx vitest run tests/fiscal/alertas.test.ts`
-Esperado: PASS, 10 testes.
+Esperado: PASS, 17 testes.
 
 **Passo 5: Commit**
 
@@ -2368,7 +2493,7 @@ export function resumirLancamento(l: Lancamento): { titulo: string; detalhe: str
 **Passo 4: Rodar a suíte inteira do motor**
 
 Rode: `npx vitest run tests/fiscal`
-Esperado: PASS, 74 testes em 9 arquivos.
+Esperado: PASS, 81 testes em 9 arquivos.
 
 **Passo 5: Commit**
 
@@ -3194,7 +3319,7 @@ export function exportarBackup(db: BancoDeDados): Buffer {
 **Passo 4: Rodar a suíte inteira**
 
 Rode: `npm test`
-Esperado: PASS, 85 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 86 testes em 14 arquivos.
+Esperado: PASS, 92 testes em 13 arquivos. Se o caso real da Tarefa 11 já existir, são 93 testes em 14 arquivos.
 
 **Passo 5: Commit**
 
@@ -3674,7 +3799,7 @@ async function criarDeclaracao() {
 
 **Passo 2: Conferir os tipos**
 
-Rode: `npx nuxi typecheck`
+Rode: `npm run typecheck`
 Esperado: termina sem erros.
 
 **Passo 3: Conferir no navegador**
@@ -3964,7 +4089,7 @@ const removerBem = (bemId: number) => chamar(() => enviar(`${base}/bens/${bemId}
 
 **Passo 3: Conferir os tipos**
 
-Rode: `npx nuxi typecheck`
+Rode: `npm run typecheck`
 Esperado: termina sem erros.
 
 **Passo 4: Conferir no navegador**
@@ -4100,7 +4225,7 @@ const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${for
 
 **Passo 2: Conferir**
 
-Rode `npx nuxi typecheck` e depois abra o resultado da declaração criada na tarefa anterior.
+Rode `npm run typecheck` e depois abra o resultado da declaração criada na tarefa anterior.
 Esperado: nenhum erro de tipos. A página mostra os alertas, a comparação com o modelo recomendado destacado e o roteiro por ficha. Numa declaração de 2026 aparece o aviso de regras pendentes de conferência.
 
 **Passo 3: Commit**
@@ -4251,7 +4376,7 @@ Tudo fica em `data/conta-aqui.sqlite`. Essa pasta está fora do Git porque cont�
 
 ```bash
 npm test            # motor fiscal e banco
-npx nuxi typecheck  # tipos
+npm run typecheck   # tipos do app, do servidor e dos testes
 npm run test:e2e    # navegador, com banco separado em data/e2e.sqlite
 ```
 ````
@@ -4260,7 +4385,7 @@ npm run test:e2e    # navegador, com banco separado em data/e2e.sqlite
 
 ```bash
 npm test
-npx nuxi typecheck
+npm run typecheck
 npm run test:e2e
 npm run build
 ```
@@ -4269,7 +4394,7 @@ Esperado:
 
 | Verificação | Resultado |
 |---|---|
-| Testes unitários | 85 passando em 13 arquivos, mais o caso real da Tarefa 11 |
+| Testes unitários | 92 passando em 13 arquivos, mais o caso real da Tarefa 11 |
 | Tipos | nenhum erro |
 | Ponta a ponta | 2 passando |
 | Build | `Build complete!` |
