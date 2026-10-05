@@ -6,9 +6,17 @@ export function reais(valor: number): Centavos {
   return Math.round(valor * 100)
 }
 
-/** Aplica um percentual (ex.: 0.2) arredondando para o centavo mais próximo. */
+/** Casas decimais aceitas nas taxas. 0.095575 (Lei 15.270/2025) usa 6. */
+const ESCALA_TAXA = 1_000_000
+
+/**
+ * Aplica uma taxa (ex.: 0.275) e arredonda para o centavo, com empates para longe do zero.
+ * A conta é feita em inteiros: em ponto flutuante, 8700000 x 0.095575 dá 831502.4999...
+ * e o arredondamento erraria um centavo.
+ */
 export function percentual(valor: Centavos, taxa: number): Centavos {
-  return Math.round(valor * taxa)
+  const produto = valor * Math.round(taxa * ESCALA_TAXA)
+  return Math.sign(produto) * Math.round(Math.abs(produto) / ESCALA_TAXA) + 0
 }
 
 export function somar(valores: Centavos[]): Centavos {

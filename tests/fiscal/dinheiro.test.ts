@@ -12,6 +12,16 @@ describe('dinheiro', () => {
     expect(percentual(5, 0.5)).toBe(3)
   })
 
+  it('arredonda empates sem erro de ponto flutuante', () => {
+    // Em ponto flutuante, 8700000 x 0.095575 = 831502.4999...
+    expect(percentual(8700000, 0.095575)).toBe(831503)
+  })
+
+  it('é simétrico para valores negativos e nunca devolve -0', () => {
+    expect(percentual(-5, 0.5)).toBe(-3)
+    expect(percentual(-1, 0.2)).toBe(0)
+  })
+
   it('soma listas, inclusive vazias', () => {
     expect(somar([])).toBe(0)
     expect(somar([1, 2, 3])).toBe(6)
@@ -19,5 +29,6 @@ describe('dinheiro', () => {
 
   it('formata em reais no padrão brasileiro', () => {
     expect(formatarReais(123456)).toBe('R$\u00a01.234,56')
+    expect(formatarReais(5)).toBe('R$\u00a00,05')
   })
 })
