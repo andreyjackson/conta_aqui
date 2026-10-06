@@ -10,6 +10,7 @@ const emit = defineEmits<{ salvo: [] }>()
 
 const valores = ref<Record<string, string>>({})
 const erro = ref('')
+const enviando = ref(false)
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
 
 function limpar() {
@@ -27,18 +28,23 @@ function limpar() {
 watch(() => props.formulario, limpar, { immediate: true })
 
 async function salvar() {
+  // Evita salvar duas vezes com clique duplo, o que dobraria uma dedução.
+  if (enviando.value) return
   erro.value = ''
   const invalidos = camposInvalidos(props.formulario, valores.value)
   if (invalidos.length > 0) {
     erro.value = `Valor inválido em: ${invalidos.join(', ')}. Use o formato 1.234,56.`
     return
   }
+  enviando.value = true
   try {
     await enviar(`/api/declaracoes/${props.declaracaoId}/lancamentos`, 'POST', montarLancamento(props.formulario, valores.value))
     limpar()
     emit('salvo')
   } catch (e) {
     erro.value = mensagemDeErro(e)
+  } finally {
+    enviando.value = false
   }
 }
 </script>
@@ -72,7 +78,7 @@ async function salvar() {
       <input v-else v-model="valores[campo.caminho]" required>
       <small v-if="campo.dica">{{ campo.dica }}</small>
     </label>
-    <button type="submit">Salvar lançamento</button>
+    <button type="submit" :disabled="enviando">Salvar lançamento</button>
     <p v-if="erro" class="erro" style="grid-column: 1 / -1">{{ erro }}</p>
   </form>
 </template>

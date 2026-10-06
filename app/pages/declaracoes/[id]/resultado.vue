@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { formatarReais } from '~~/shared/fiscal'
+import { descreverSaldo, formatarReais } from '~~/shared/fiscal'
 
 const id = Number(useRoute().params.id)
-const { data: analise } = await useFetch(`/api/declaracoes/${id}/analise`)
+const { data: analise, error } = await useFetch(`/api/declaracoes/${id}/analise`)
+if (error.value) {
+  throw createError({
+    statusCode: error.value.statusCode ?? 404,
+    message: (error.value.data as { message?: string } | undefined)?.message ?? 'Declaração não encontrada.',
+    fatal: true,
+  })
+}
 
 const linhas = [
   { rotulo: 'Base de cálculo', campo: 'baseCalculo' },
@@ -21,7 +28,6 @@ const deducoes = [
   { rotulo: 'Total', campo: 'total' },
 ] as const
 
-const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${formatarReais(Math.abs(valor))}`
 </script>
 
 <template>
@@ -39,10 +45,11 @@ const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${for
 
     <section class="cartao">
       <h2>Comparação dos modelos</h2>
-      <p>
+      <p v-if="analise.calculo.economia > 0">
         O modelo <strong>{{ analise.calculo.recomendado }}</strong> é o melhor para esta declaração
         e economiza {{ formatarReais(analise.calculo.economia) }}.
       </p>
+      <p v-else>Os dois modelos dão o mesmo imposto. O simplificado é mais fácil de preencher.</p>
       <table>
         <thead>
           <tr>
@@ -74,8 +81,8 @@ const saldo = (valor: number) => `${valor > 0 ? 'A pagar' : 'A restituir'} ${for
           </tr>
           <tr>
             <td><strong>Resultado</strong></td>
-            <td class="valor"><strong>{{ saldo(analise.calculo.completo.saldo) }}</strong></td>
-            <td class="valor"><strong>{{ saldo(analise.calculo.simplificado.saldo) }}</strong></td>
+            <td class="valor"><strong>{{ descreverSaldo(analise.calculo.completo.saldo) }}</strong></td>
+            <td class="valor"><strong>{{ descreverSaldo(analise.calculo.simplificado.saldo) }}</strong></td>
           </tr>
         </tbody>
       </table>

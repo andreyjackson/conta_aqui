@@ -1,5 +1,5 @@
 {
   "extends": "./.nuxt/tsconfig.server.json",
-  "compilerOptions": { "noEmit": true },
-  "include": ["tests/fiscal/**/*.ts", "tests/server/**/*.ts"]
+  "compilerOptions": { "noEmit": true, "lib": ["ESNext", "DOM"] },
+  "include": ["tests/fiscal/**/*.ts", "tests/server/**/*.ts", "tests/e2e/**/*.ts", "playwright.config.ts"]
 }

@@ -105,7 +105,7 @@ Tudo fica num arquivo no seu computador: `data/conta-aqui.sqlite`. A pasta `data
 O servidor só escuta em 127.0.0.1 e recusa pedidos com outro endereço ou escritas vindas de outros sites. Assim, uma página maliciosa aberta no navegador não consegue ler nem alterar os dados.
 
 - **Backup:** use o link "Baixar backup" no painel. Ele gera uma cópia com a data no nome. Guarde em local seguro.
-- **Restaurar:** pare o app, copie o arquivo de backup para `data/conta-aqui.sqlite` e inicie de novo.
+- **Restaurar:** pare o app e apague `data/conta-aqui.sqlite-wal` e `data/conta-aqui.sqlite-shm`, se existirem. Depois copie o arquivo de backup para `data/conta-aqui.sqlite` e inicie de novo. Sem apagar esses dois arquivos, o SQLite pode misturar dados antigos com o backup.
 - **Outro arquivo de banco:** a variável `CONTA_AQUI_DB` troca o caminho, como o teste no navegador faz.
 
 ```bash

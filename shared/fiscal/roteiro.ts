@@ -228,7 +228,7 @@ export function gerarRoteiro(entrada: DeclaracaoEntrada, calculo: ResultadoCalcu
         { rotulo: 'Imposto devido', valor: r(escolhido.impostoDevido) },
         { rotulo: 'Imposto já pago', valor: r(calculo.totais.impostoPago) },
         {
-          rotulo: escolhido.saldo >= 0 ? 'Imposto a pagar' : 'Imposto a restituir',
+          rotulo: escolhido.saldo > 0 ? 'Imposto a pagar' : escolhido.saldo < 0 ? 'Imposto a restituir' : 'Imposto a pagar ou restituir',
           valor: r(Math.abs(escolhido.saldo)),
         },
         { rotulo: `Total de bens em 31/12/${entrada.anoCalendario}`, valor: r(somar(entrada.bens.map((b) => b.saldoAtual))) },

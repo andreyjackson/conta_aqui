@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatarReais, percentual, reais, somar } from '../../shared/fiscal/dinheiro'
+import { descreverSaldo, formatarReais, percentual, reais, somar } from '../../shared/fiscal/dinheiro'
 
 describe('dinheiro', () => {
   it('converte reais para centavos sem erro de ponto flutuante', () => {
@@ -30,5 +30,11 @@ describe('dinheiro', () => {
   it('formata em reais no padrão brasileiro', () => {
     expect(formatarReais(123456)).toBe('R$\u00a01.234,56')
     expect(formatarReais(5)).toBe('R$\u00a00,05')
+  })
+
+  it('descreve o saldo, inclusive o zero', () => {
+    expect(descreverSaldo(reais(150))).toBe('A pagar R$\u00a0150,00')
+    expect(descreverSaldo(reais(-150))).toBe('A restituir R$\u00a0150,00')
+    expect(descreverSaldo(0)).toBe('Nada a pagar nem a restituir')
   })
 })

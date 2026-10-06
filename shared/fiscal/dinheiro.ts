@@ -29,3 +29,9 @@ const formatador = new Intl.NumberFormat('pt-BR', { style: 'currency', currency:
 export function formatarReais(valor: Centavos): string {
   return formatador.format(valor / 100)
 }
+
+/** Saldo da declaração em palavras: positivo é imposto a pagar, negativo é restituição. */
+export function descreverSaldo(saldo: Centavos): string {
+  if (saldo === 0) return 'Nada a pagar nem a restituir'
+  return `${saldo > 0 ? 'A pagar' : 'A restituir'} ${formatarReais(Math.abs(saldo))}`
+}

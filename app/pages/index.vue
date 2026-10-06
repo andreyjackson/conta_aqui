@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { anosSuportados, formatarDocumento, formatarReais } from '~~/shared/fiscal'
+import { anosSuportados, descreverSaldo, formatarDocumento } from '~~/shared/fiscal'
 import { STATUS_DECLARACAO } from '~~/shared/fiscal/rotulos'
 
 const { data: painel, refresh: atualizarPainel } = await useFetch('/api/declaracoes')
 const { data: pessoas, refresh: atualizarPessoas } = await useFetch('/api/pessoas')
 
 const novaPessoa = reactive({ nome: '', cpf: '', dataNascimento: '' })
-const novaDeclaracao = reactive({ pessoaId: 0, anoCalendario: anosSuportados.at(-1)! })
+const novaDeclaracao = reactive({ pessoaId: null as number | null, anoCalendario: anosSuportados.at(-1)! })
 const erroPessoa = ref('')
 const erroDeclaracao = ref('')
 
@@ -23,6 +23,10 @@ async function cadastrarPessoa() {
 
 async function criarDeclaracao() {
   erroDeclaracao.value = ''
+  if (novaDeclaracao.pessoaId === null) {
+    erroDeclaracao.value = 'Escolha o titular.'
+    return
+  }
   try {
     const criada = await enviar<{ id: number }>('/api/declaracoes', 'POST', novaDeclaracao)
     await atualizarPainel()
@@ -48,9 +52,7 @@ async function criarDeclaracao() {
           <td><NuxtLink :to="`/declaracoes/${d.id}`">{{ d.titular }}</NuxtLink></td>
           <td>{{ d.anoCalendario }}</td>
           <td>{{ STATUS_DECLARACAO[d.status] }}</td>
-          <td class="valor">
-            {{ d.saldo > 0 ? 'Pagar' : 'Restituir' }} {{ formatarReais(Math.abs(d.saldo)) }}
-          </td>
+          <td class="valor">{{ descreverSaldo(d.saldo) }}</td>
           <td>{{ d.bloqueantes ? `${d.bloqueantes} bloqueante(s)` : 'Nenhuma' }}</td>
         </tr>
       </tbody>
@@ -62,7 +64,7 @@ async function criarDeclaracao() {
     <form class="grade" @submit.prevent="criarDeclaracao">
       <label>Titular
         <select v-model.number="novaDeclaracao.pessoaId" required>
-          <option :value="0" disabled>Escolha</option>
+          <option :value="null" disabled>Escolha</option>
           <option v-for="p in pessoas" :key="p.id" :value="p.id">{{ p.nome }}</option>
         </select>
       </label>
