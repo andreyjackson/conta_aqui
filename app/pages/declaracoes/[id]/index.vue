@@ -106,7 +106,7 @@ const removerBem = (bemId: number, descricao: string) => {
     </div>
     <div class="linha">
       <label>Status
-        <select v-model="status">
+        <select v-model="status" :disabled="ocupado">
           <option v-for="(rotulo, valor) in STATUS_DECLARACAO" :key="valor" :value="valor">{{ rotulo }}</option>
         </select>
       </label>
