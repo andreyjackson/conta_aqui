@@ -60,7 +60,7 @@ npx vitest run tests/fiscal/calculo.test.ts
 npx vitest run tests/server
 ```
 
-O teste no navegador sobe o app com um banco separado, `data/e2e.sqlite`, apagado a cada execução:
+O teste no navegador sobe o app com um banco separado, `data/e2e.sqlite`, apagado a cada execução. Pare o `npm run dev` antes de rodá-lo, porque o Nuxt não deixa dois servidores de desenvolvimento rodarem na mesma pasta:
 
 ```bash
 npx playwright install chromium   # só na primeira vez
