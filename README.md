@@ -1,6 +1,34 @@
 # Conta Aqui
 
-App local que ajuda a família a preparar a declaração anual do Imposto de Renda Pessoa Física (IRPF), como um contador faria. Ele organiza informes e recibos, calcula o imposto nos modelos completo e simplificado, aponta riscos de malha fina e gera um roteiro do que digitar em cada ficha do programa da Receita Federal.
+Assistente local para controlar e simular investimentos e preparar o Imposto de Renda da família.
+
+- **Carteira:** renda fixa, fundos, previdência, cripto e ativos no exterior, com valor estimado de hoje, alertas e divisão do próximo aporte.
+- **Simulador:** compara aplicações já sem imposto, calcula o aporte para uma meta e testa a carteira numa crise.
+- **Imposto de Renda:** prepara a declaração anual (IRPF), como um contador faria.
+
+O assistente segue regras fixas e não usa inteligência artificial. Veja `docs/plans/2026-12-25-investimentos-design.md`.
+
+## Investimentos
+
+1. **Cadastre cada investimento** na carteira, com o primeiro aporte. Cripto e exterior pedem a quantidade.
+2. **Clique em "Atualizar cotações"** para buscar CDI, Selic, IPCA, poupança e dólar no Banco Central e o preço das criptos no CoinGecko.
+3. **Informe à mão** o saldo de fundos e previdência e o preço em dólar dos ativos no exterior, na página de cada um.
+4. **Defina metas** por tipo de investimento para receber a sugestão do próximo aporte.
+
+Como o app calcula:
+
+- **Renda fixa:** taxa contratada sobre o histórico do Banco Central. É o valor "na curva": numa venda antecipada, o preço de mercado pode ser outro. Um "Saldo informado" corrige a estimativa.
+- **Prefixado e juro do IPCA+:** contam dias corridos sobre 365. Nos meses sem IPCA publicado, vale o ritmo dos últimos 12 meses.
+- **Resgate:** sai do aporte mais antigo. Em cripto e exterior vale o custo médio.
+- **Imposto:** estimado só na renda fixa (IOF e tabela regressiva, isento ou 5%). Fundos, previdência, cripto e exterior aparecem antes do imposto.
+- **LCI, LCA, CRI e CRA:** o Congresso aprovou 5% para títulos emitidos a partir de 2027, mas em 25/12/2026 a publicação da lei não estava confirmada. Por isso o imposto é escolhido em cada título.
+- **FGC:** o alerta soma produtos garantidos pelo nome da instituição. O app não sabe quais bancos são do mesmo conglomerado e trata a carteira como de um só CPF.
+
+Ainda não há ações e fundos imobiliários brasileiros, nem envio da carteira para os bens da declaração.
+
+## Imposto de Renda
+
+A parte do IRPF organiza informes e recibos, calcula o imposto nos modelos completo e simplificado, aponta riscos de malha fina e gera um roteiro do que digitar em cada ficha do programa da Receita Federal.
 
 O app orienta e calcula. Ele não envia nada à Receita: a entrega continua sendo feita no programa oficial do IRPF ou no site "Meu Imposto de Renda".
 
@@ -112,7 +140,7 @@ A porta é publicada só em 127.0.0.1. Não tire esse endereço do `compose.yaml
 
 ### Passo a passo
 
-1. **Cadastre as pessoas da família** no painel, inclusive quem vai ser dependente.
+1. **Cadastre as pessoas da família** na aba Imposto de Renda, inclusive quem vai ser dependente.
 2. **Crie a declaração** de cada titular e do ano-calendário. Os bens do ano anterior entram sozinhos, com o saldo final do ano passado como saldo inicial.
 3. **Adicione os dependentes** de cada declaração. Uma pessoa só pode estar em uma declaração por ano.
 4. **Lance os documentos** pelos formulários guiados. As dicas apontam o quadro e a linha do informe de rendimentos. Valores aceitam o formato brasileiro, como `1.234,56` ou `5.000`.
@@ -122,7 +150,7 @@ A porta é publicada só em 127.0.0.1. Não tire esse endereço do `compose.yaml
 
 ## Seus dados
 
-Tudo fica num arquivo no seu computador: `data/conta-aqui.sqlite`. A pasta `data/` está fora do Git, porque contém CPFs e rendimentos. Nenhum dado sai da máquina.
+Tudo fica num arquivo no seu computador: `data/conta-aqui.sqlite`. A pasta `data/` está fora do Git, porque contém CPFs e rendimentos. Só o botão "Atualizar cotações" usa a internet, e ele envia apenas os códigos das taxas e das moedas, nunca quantidades, valores ou CPFs.
 
 O servidor só escuta em 127.0.0.1 e recusa pedidos com outro endereço ou escritas vindas de outros sites. Assim, uma página maliciosa aberta no navegador não consegue ler nem alterar os dados.
 
@@ -176,6 +204,7 @@ CONTA_AQUI_DB=data/teste-manual.sqlite npm run dev
 
 ```
 conta aqui/
+├── shared/investimentos/ motor da carteira, do simulador e do assistente, também puro
 ├── shared/fiscal/        motor fiscal em TypeScript puro, sem Nuxt nem banco
 │   └── regras/           um arquivo de regras por ano-calendário
 ├── server/
@@ -186,7 +215,8 @@ conta aqui/
 │   └── utils/            banco único e tratamento de erros das rotas
 ├── app/                  telas Vue
 ├── tests/
-│   ├── fiscal/           testes do motor
+│   ├── fiscal/           testes do motor fiscal
+│   ├── investimentos/    testes da carteira e do simulador
 │   ├── server/           testes do banco, com SQLite em memória
 │   └── e2e/              teste no navegador (Playwright)
 └── docs/plans/           design e plano de implementação
@@ -216,3 +246,4 @@ conta aqui/
 ## Aviso
 
 O Conta Aqui organiza e calcula, mas não substitui a conferência final no programa oficial da Receita Federal nem a orientação de um contador em casos complexos. Guarde os comprovantes por 5 anos.
+# conta_aqui
