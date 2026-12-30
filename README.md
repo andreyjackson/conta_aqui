@@ -20,7 +20,7 @@ Antes de confiar nos números para entregar uma declaração, faça a comparaç�
 
 ## Requisitos
 
-- macOS, Linux ou Windows com Node.js 26. O desenvolvimento usa o Node 26.0.
+- macOS, Linux ou Windows com Node.js 26. O desenvolvimento usa o Node 26.0. Com Docker, o Node não é necessário.
 - npm, que vem com o Node.
 - Nada de banco de dados externo: o SQLite roda dentro do próprio app.
 
@@ -87,6 +87,28 @@ Para uma versão otimizada, sem recarregamento automático:
 npm run build
 npm run start
 ```
+
+### Com Docker
+
+Dispensa instalar o Node. Com o Docker aberto, rode na pasta do projeto:
+
+```bash
+docker compose up -d --build   # inicia e, depois de mudar o código, atualiza
+docker compose logs -f         # mostra as mensagens do app
+docker compose down            # para o app, sem apagar os dados
+```
+
+Abra http://127.0.0.1:3000. O app volta sozinho quando o Docker abre, até você rodar `docker compose down`.
+
+O contêiner usa a mesma pasta `data/` do `npm run dev`. **Não rode os dois ao mesmo tempo:** dois processos em sistemas diferentes no mesmo arquivo SQLite podem corromper o banco. Pelo mesmo motivo, pare o contêiner antes de restaurar um backup.
+
+Se a porta 3000 estiver ocupada, escolha outra:
+
+```bash
+CONTA_AQUI_PORTA=3200 docker compose up -d
+```
+
+A porta é publicada só em 127.0.0.1. Não tire esse endereço do `compose.yaml`: sem ele, o Docker abre o app para a rede. No Linux, a pasta `data/` precisa pertencer ao usuário de UID 1000, que é o do contêiner.
 
 ### Passo a passo
 

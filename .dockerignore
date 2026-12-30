@@ -1,0 +1,20 @@
+# Dados reais da família: nunca entram na imagem.
+data
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+
+node_modules
+.nuxt
+.output
+.data
+.git
+.agents
+.claude
+docs
+tests
+test-results
+playwright-report
+.DS_Store
